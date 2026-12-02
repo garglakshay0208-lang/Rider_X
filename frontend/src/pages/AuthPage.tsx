@@ -24,6 +24,7 @@ export const AuthPage: React.FC = () => {
   const [licenseNumber, setLicenseNumber] = useState('');
 
   const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -42,6 +43,7 @@ export const AuthPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setErrorCode('');
     setSubmitting(true);
     try {
       if (mode === 'login') {
@@ -66,6 +68,7 @@ export const AuthPage: React.FC = () => {
       }
     } catch (err: any) {
       setError(err?.response?.data?.error || 'Authentication failed. Please check your details.');
+      setErrorCode(err?.response?.data?.code || '');
     } finally {
       setSubmitting(false);
     }
@@ -148,8 +151,39 @@ export const AuthPage: React.FC = () => {
             </div>
 
             {error && (
-              <div className="mb-4 rounded-md border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-400">
-                {error}
+              <div className="mb-4 rounded-md border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-400 space-y-2">
+                <div>{error}</div>
+                {errorCode === 'ACCOUNT_NOT_FOUND' && mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const typed = email.trim();
+                      if (/^\+?\d[\d\s-]{8,}$/.test(typed)) {
+                        setPhone(typed);
+                        setEmail('');
+                      }
+                      setMode('register');
+                      setError('');
+                      setErrorCode('');
+                    }}
+                    className="rx-btn-primary rounded px-3 py-1.5 text-[11px]"
+                  >
+                    Create Account with these details →
+                  </button>
+                )}
+                {errorCode === 'EMAIL_EXISTS' && mode === 'register' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('login');
+                      setError('');
+                      setErrorCode('');
+                    }}
+                    className="rx-btn-primary rounded px-3 py-1.5 text-[11px]"
+                  >
+                    Switch to Sign In →
+                  </button>
+                )}
               </div>
             )}
 
@@ -192,7 +226,7 @@ export const AuthPage: React.FC = () => {
 
                   <div>
                     <label className="block text-xs font-medium opacity-70 mb-1">
-                      Mobile Number <span className="opacity-60">(Unique Primary ID)</span>
+                      Mobile Number <span className="opacity-60">(Same number can link new email profiles)</span>
                     </label>
                     <div className="relative">
                       <Phone className="h-4 w-4 opacity-50 absolute left-3 top-3" />

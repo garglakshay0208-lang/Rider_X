@@ -16,16 +16,17 @@ CREATE TABLE users (
     id SERIAL UNIQUE NOT NULL,
     full_name VARCHAR(120) NOT NULL,
     email VARCHAR(160) UNIQUE NOT NULL,
-    phone VARCHAR(30) PRIMARY KEY,
+    phone VARCHAR(30) NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     role VARCHAR(20) NOT NULL CHECK (role IN ('passenger', 'driver', 'admin')),
     avatar_color VARCHAR(20) DEFAULT '#06B6D4',
     wallet_balance NUMERIC(10, 2) DEFAULT 1500.00,
     is_active BOOLEAN DEFAULT TRUE,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    PRIMARY KEY (phone, email)
 );
 
-CREATE UNIQUE INDEX idx_users_phone_norm ON users (RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10));
+CREATE UNIQUE INDEX idx_users_phone_email_norm ON users (RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10), LOWER(email));
 
 CREATE TABLE vehicle_categories (
     id SERIAL PRIMARY KEY,

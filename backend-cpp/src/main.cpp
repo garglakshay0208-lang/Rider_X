@@ -212,7 +212,7 @@ int main() {
         });
     });
 
-    // 2. AUTH: REGISTER (Phone is Primary Key; unique email & normalized phone enforced)
+    // 2. AUTH: REGISTER (Composite PK (phone, email): same phone can register new email profiles)
     CROW_ROUTE(app, "/api/auth/register").methods(crow::HTTPMethod::Post)([](const crow::request& req) {
         try {
             auto body = json::parse(req.body);
@@ -230,24 +230,18 @@ int main() {
             if (phone10.size() < 10) {
                 return json_res(400, {{"error", "Please enter a valid 10-digit phone number."}});
             }
-            // Store clean canonical 10-digit or formatted phone consistently
             std::string canonical_phone = phone10;
 
             std::string pw_hash = riderx::auth::hash_password(password);
             auto conn = riderx::db::connect();
             pqxx::work tx(conn);
 
-            auto dup_phone = tx.exec(
-                "SELECT phone FROM users WHERE phone = $1 OR RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1",
-                pqxx::params{canonical_phone}
-            );
-            if (!dup_phone.empty()) {
-                return json_res(409, {{"error", "This phone number is already registered. Each phone number can only be used once."}});
-            }
-
             auto existing = tx.exec("SELECT id FROM users WHERE LOWER(TRIM(email)) = LOWER($1)", pqxx::params{email});
             if (!existing.empty()) {
-                return json_res(409, {{"error", "An account with this email already exists. Please sign in instead."}});
+                return json_res(409, {
+                    {"error", "This email is already registered. Please sign in or use a new email address."},
+                    {"code", "EMAIL_EXISTS"}
+                });
             }
 
             auto ures = tx.exec(
@@ -291,13 +285,13 @@ int main() {
                 }}
             });
         } catch (const pqxx::unique_violation&) {
-            return json_res(409, {{"error", "Email or phone number is already registered."}});
+            return json_res(409, {{"error", "This email is already registered. Please sign in or use a different email."}});
         } catch (const std::exception& e) {
             return json_res(400, {{"error", e.what()}});
         }
     });
 
-    // 3. AUTH: LOGIN (Supports Email, Phone Number, or Full Name / Username)
+    // 3. AUTH: LOGIN (Supports Email, Phone Number across multi-email profiles, or Full Name)
     CROW_ROUTE(app, "/api/auth/login").methods(crow::HTTPMethod::Post)([](const crow::request& req) {
         try {
             auto body = json::parse(req.body);
@@ -314,7 +308,7 @@ int main() {
             identifier = trim_ws(identifier);
             std::string password = body.at("password").get<std::string>();
             if (identifier.empty() || password.empty()) {
-                return json_res(400, {{"error", "Username/email/phone and password are required."}});
+                return json_res(400, {{"error", "Email/phone/username and password are required."}});
             }
 
             std::string phone10 = normalize_phone_10(identifier);
@@ -330,7 +324,10 @@ int main() {
                 pqxx::params{identifier, phone10}
             );
             if (res.empty()) {
-                return json_res(401, {{"error", "Invalid username/email/phone or password."}});
+                return json_res(404, {
+                    {"error", "No account found for this email, phone, or name. Switch to Create Account to register."},
+                    {"code", "ACCOUNT_NOT_FOUND"}
+                });
             }
 
             int matched_idx = -1;
@@ -351,7 +348,10 @@ int main() {
                 if (matched_suspended) {
                     return json_res(403, {{"error", "Account has been suspended by Admin."}});
                 }
-                return json_res(401, {{"error", "Invalid username/email/phone or password."}});
+                return json_res(401, {
+                    {"error", "Incorrect password for this account."},
+                    {"code", "WRONG_PASSWORD"}
+                });
             }
 
             const auto& row = res[matched_idx];
