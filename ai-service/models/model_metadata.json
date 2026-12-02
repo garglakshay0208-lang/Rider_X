@@ -1,0 +1,28 @@
+{
+  "model_family": "GradientBoostingRegressor (scikit-learn)",
+  "training_samples": 3200,
+  "features": [
+    "distance_km",
+    "hour_of_day",
+    "is_peak_hour",
+    "congestion_index",
+    "signal_density",
+    "highway_ratio",
+    "historical_delay_factor",
+    "weather_severity"
+  ],
+  "duration_r2": 0.9944,
+  "duration_mae_min": 1.86,
+  "suitability_r2": 0.9896,
+  "suitability_mae_pts": 1.81,
+  "feature_importances": {
+    "distance_km": 0.0202,
+    "hour_of_day": 0.0001,
+    "is_peak_hour": 0.0054,
+    "congestion_index": 0.5809,
+    "signal_density": 0.0733,
+    "highway_ratio": 0.1916,
+    "historical_delay_factor": 0.128,
+    "weather_severity": 0.0005
+  }
+}

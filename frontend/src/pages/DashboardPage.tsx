@@ -1,0 +1,272 @@
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  ArrowRight,
+  BarChart3,
+  CalendarClock,
+  CheckCircle2,
+  Compass,
+  MapPin,
+  Navigation,
+  Sparkles,
+  TrendingDown,
+  Wallet,
+} from 'lucide-react';
+import { api, formatDateTime, formatINR } from '../api';
+import { useAuth } from '../context/AuthContext';
+import { ExpenseAnalytics, Ride } from '../types';
+
+export const DashboardPage: React.FC = () => {
+  const { user } = useAuth();
+  const [rides, setRides] = useState<Ride[]>([]);
+  const [analytics, setAnalytics] = useState<ExpenseAnalytics | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    Promise.all([api.get('/rides'), api.get('/analytics/expenses')])
+      .then(([rRes, aRes]) => {
+        setRides(rRes.data.rides || []);
+        setAnalytics(aRes.data);
+      })
+      .finally(() => setLoading(false));
+  }, []);
+
+  const activeRide = rides.find((r) =>
+    ['requested', 'accepted', 'arriving', 'in_progress'].includes(r.status)
+  );
+  const upcomingCount = rides.filter((r) => r.status === 'upcoming').length;
+  const recentRides = rides.slice(0, 5);
+
+  return (
+    <div className="space-y-6">
+      {/* Header Banner */}
+      <div className="glass-card rounded-lg p-6">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-white">
+              Welcome back, {user?.full_name}
+            </h1>
+            <p className="mt-1 text-sm text-slate-400">
+              Compare multi-route traffic, book any vehicle tier, and track ride expenses.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <Link
+              to="/book"
+              className="rx-btn-primary inline-flex items-center gap-2 rounded-md px-5 py-2.5 text-sm transition-colors"
+            >
+              <Compass className="h-4 w-4" />
+              Book Smart Ride
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+            <Link
+              to="/analytics"
+              className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-900/80 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:border-slate-500 transition-colors"
+            >
+              <BarChart3 className="h-4 w-4" />
+              Expense Insights
+            </Link>
+          </div>
+        </div>
+      </div>
+
+      {/* Active Ride Alert if any */}
+      {activeRide && (
+        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <Navigation className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-white">
+                  Active Ride {activeRide.booking_code}
+                </span>
+                <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-xs font-medium capitalize text-emerald-300">
+                  {activeRide.status.replace('_', ' ')}
+                </span>
+                <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-xs font-semibold text-cyan-300 border border-slate-700">
+                  OTP: {activeRide.otp_code}
+                </span>
+              </div>
+              <div className="mt-1 text-xs text-slate-300">
+                {activeRide.pickup_name} → {activeRide.drop_name} · {activeRide.selected_route_name}
+              </div>
+            </div>
+          </div>
+          <Link
+            to="/rides"
+            className="inline-flex items-center gap-2 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition-colors shrink-0"
+          >
+            Open Live Tracking <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      )}
+
+      {/* 4-Point KPI Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="glass-card rounded-lg p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+            <span>Total Travel Spend</span>
+            <Wallet className="h-4 w-4 text-cyan-400" />
+          </div>
+          <div className="mt-3 font-mono text-2xl font-bold text-white">
+            {loading ? '...' : formatINR(analytics?.summary.total_spent)}
+          </div>
+          <div className="mt-1 text-xs text-slate-400">
+            Avg {formatINR(analytics?.summary.avg_fare)} per completed trip
+          </div>
+        </div>
+
+        <div className="glass-card rounded-lg p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+            <span>Completed Rides</span>
+            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+          </div>
+          <div className="mt-3 font-mono text-2xl font-bold text-white">
+            {loading ? '...' : analytics?.summary.completed_rides ?? 0}
+          </div>
+          <div className="mt-1 text-xs text-slate-400">
+            {Number(analytics?.summary.total_km ?? 0).toFixed(1)} km total distance covered
+          </div>
+        </div>
+
+        <div className="glass-card rounded-lg p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+            <span>AI Time & Cost Saved</span>
+            <TrendingDown className="h-4 w-4 text-emerald-400" />
+          </div>
+          <div className="mt-3 font-mono text-2xl font-bold text-emerald-400">
+            {loading ? '...' : `${analytics?.ai_insights?.estimated_minutes_saved ?? 0} min`}
+          </div>
+          <div className="mt-1 text-xs text-slate-400">
+            Est. {formatINR(analytics?.ai_insights?.estimated_fare_saved ?? 0)} saved via smart corridors
+          </div>
+        </div>
+
+        <div className="glass-card rounded-lg p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+            <span>Upcoming Scheduled</span>
+            <CalendarClock className="h-4 w-4 text-amber-400" />
+          </div>
+          <div className="mt-3 font-mono text-2xl font-bold text-white">{upcomingCount}</div>
+          <div className="mt-1 text-xs text-slate-400">
+            <Link to="/rides" className="rx-accent-text hover:underline">
+              Manage booking schedule →
+            </Link>
+          </div>
+        </div>
+      </div>
+
+      {/* Quick Navigation Tiles + Recent Activity */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 glass-card rounded-lg p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-base font-bold text-white">Recent Ride Activity</h2>
+            <Link to="/history" className="text-xs font-semibold rx-accent-text hover:underline">
+              View All History →
+            </Link>
+          </div>
+
+          {recentRides.length === 0 ? (
+            <div className="py-10 text-center text-sm text-slate-400">No rides yet. Book your first route-scored ride.</div>
+          ) : (
+            <div className="space-y-3">
+              {recentRides.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-md border border-slate-800/80 bg-slate-900/50 p-3.5"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <MapPin className="h-4 w-4 text-cyan-400 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-sm font-semibold text-white">
+                        {r.pickup_name} <span className="text-slate-500">→</span> {r.drop_name}
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-400">
+                        {r.vehicle_name} · {r.selected_route_name} · {r.distance_km} km ·{' '}
+                        {formatDateTime(r.created_at)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3 self-end sm:self-center">
+                    <span
+                      className={`rounded px-2 py-0.5 text-xs font-medium capitalize ${
+                        r.status === 'completed'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : r.status === 'cancelled'
+                          ? 'bg-rose-500/15 text-rose-300'
+                          : r.status === 'upcoming'
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : 'bg-cyan-500/15 text-cyan-300'
+                      }`}
+                    >
+                      {r.status.replace('_', ' ')}
+                    </span>
+                    <span className="font-mono text-sm font-bold text-white">
+                      {formatINR(r.final_fare)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* AI Commute Tip + Quick Shortcuts */}
+        <div className="space-y-4">
+          <div className="glass-card rounded-lg p-5">
+            <div className="flex items-center gap-2 text-xs font-semibold rx-accent-text">
+              <Sparkles className="h-4 w-4" /> Route Intelligence Summary
+            </div>
+            <p className="mt-3 text-sm text-slate-300 leading-relaxed">
+              {analytics?.ai_insights?.optimal_departure_tip ||
+                'Rider X evaluates signal density and historical corridor speeds to avoid congested shortest-distance bottlenecks.'}
+            </p>
+            <div className="mt-4 rounded-md bg-slate-950/70 p-3 text-xs text-slate-400 space-y-1.5 border border-slate-800">
+              <div className="flex justify-between">
+                <span>Peak Window</span>
+                <span className="font-mono text-amber-300">
+                  {analytics?.ai_insights?.peak_congestion_window || '08:30-11:00'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Model Family</span>
+                <span className="text-emerald-300 font-semibold">GradientBoosting</span>
+              </div>
+              <div className="flex justify-between">
+                <span>AI-Routed Trips</span>
+                <span className="font-mono text-cyan-300">
+                  {analytics?.ai_insights?.ai_routed_share_pct ?? 0}%
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="glass-card rounded-lg p-5 space-y-2.5">
+            <div className="text-sm font-bold text-white mb-2">Sections</div>
+            <Link
+              to="/book"
+              className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-slate-600 transition-colors"
+            >
+              <span>1. Select Vehicle & Compare Routes</span>
+              <ArrowRight className="h-3.5 w-3.5 rx-accent-text" />
+            </Link>
+            <Link
+              to="/rides"
+              className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-slate-600 transition-colors"
+            >
+              <span>2. OTP Verify, Live Track & Pay</span>
+              <ArrowRight className="h-3.5 w-3.5 rx-accent-text" />
+            </Link>
+            <Link
+              to="/analytics"
+              className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-slate-600 transition-colors"
+            >
+              <span>3. Monthly & Route Spend Charts</span>
+              <ArrowRight className="h-3.5 w-3.5 rx-accent-text" />
+            </Link>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,228 @@
+export type UserRole = 'passenger' | 'driver' | 'admin';
+
+export interface DriverSummary {
+  id: number;
+  vehicle_model: string;
+  vehicle_number: string;
+  vehicle_category_name: string;
+  vehicle_slug: string;
+  verification_status: 'pending' | 'verified' | 'rejected';
+  is_available: boolean;
+  rating_avg: number;
+  total_trips: number;
+  total_earnings: number;
+}
+
+export interface User {
+  id: number;
+  full_name: string;
+  email: string;
+  phone: string;
+  role: UserRole;
+  avatar_color: string;
+  wallet_balance: number;
+  driver?: DriverSummary;
+}
+
+export interface VehicleCategory {
+  id: number;
+  slug: string;
+  name: string;
+  category_group: 'two_wheeler' | 'three_wheeler' | 'car';
+  seating_capacity: number;
+  base_fare: number;
+  per_km_rate: number;
+  per_min_rate: number;
+  ac_available: boolean;
+  luggage_capacity: string;
+  fuel_type: string;
+  description: string;
+  specs: Record<string, string | number>;
+}
+
+export interface SavedLocation {
+  id: number;
+  name: string;
+  area: string;
+  city: string;
+  lat: number;
+  lng: number;
+  category: string;
+}
+
+export interface RouteOption {
+  id: string;
+  name: string;
+  route_type: string;
+  distance_km: number;
+  estimated_duration_min: number;
+  estimated_fare: number;
+  fare_breakdown?: {
+    base_fare: number;
+    distance_cost: number;
+    time_cost: number;
+    congestion_surcharge: number;
+  };
+  traffic_level: 'Smooth' | 'Moderate' | 'Heavy';
+  congestion_index?: number;
+  delay_risk_pct: number;
+  ai_score: number;
+  ai_confidence: number;
+  avg_speed_kmph?: number;
+  is_shortest_distance: boolean;
+  is_ai_recommended: boolean;
+  color: string;
+  highlights?: string[];
+  polyline: [number, number][];
+  ai_explanation: string;
+}
+
+export interface RouteAnalysisResponse {
+  vehicle: {
+    id: number;
+    slug: string;
+    name: string;
+    seating_capacity: number;
+    base_fare: number;
+    per_km_rate: number;
+    per_min_rate: number;
+  };
+  route_analysis: {
+    corridor: string;
+    departure_hour?: number;
+    is_peak_hour: boolean;
+    direct_distance_km: number;
+    ai_summary: string;
+    shortest_vs_ai?: {
+      shortest_route_name: string;
+      shortest_km: number;
+      shortest_min: number;
+      ai_route_name: string;
+      ai_km: number;
+      ai_min: number;
+      time_saved_min: number;
+    };
+    model_info?: {
+      model_family: string;
+      duration_r2: number;
+      duration_mae_min: number;
+      suitability_r2: number;
+    };
+    routes: RouteOption[];
+  };
+  ranked_drivers: RankedDriver[];
+}
+
+export interface RankedDriver {
+  id: number;
+  name: string;
+  phone: string;
+  vehicle_model: string;
+  vehicle_number: string;
+  vehicle_color: string;
+  current_lat: number;
+  current_lng: number;
+  rating_avg: number;
+  total_trips: number;
+  vehicle_slug: string;
+  vehicle_category_name: string;
+  distance_to_pickup_km?: number;
+  pickup_eta_min?: number;
+  ai_match_score?: number;
+}
+
+export interface Ride {
+  id: number;
+  booking_code: string;
+  passenger_id: number;
+  driver_id: number | null;
+  vehicle_category_id: number;
+  pickup_name: string;
+  pickup_lat: number;
+  pickup_lng: number;
+  drop_name: string;
+  drop_lat: number;
+  drop_lng: number;
+  selected_route_name: string;
+  route_type: string;
+  route_polyline: [number, number][];
+  distance_km: number;
+  estimated_duration_min: number;
+  actual_duration_min: number;
+  traffic_level: string;
+  ai_confidence: number;
+  ai_reason: string;
+  estimated_fare: number;
+  final_fare: number;
+  status: 'upcoming' | 'requested' | 'accepted' | 'arriving' | 'in_progress' | 'completed' | 'cancelled';
+  scheduled_at: string | null;
+  otp_code: string;
+  otp_verified: boolean;
+  live_progress_pct: number;
+  current_lat: number;
+  current_lng: number;
+  cancel_reason: string;
+  payment_timing: 'pre_ride' | 'post_ride';
+  payment_status: 'pending' | 'paid' | 'refunded';
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  vehicle_name: string;
+  vehicle_slug: string;
+  seating_capacity: number;
+  passenger_name: string;
+  driver_name: string | null;
+  driver_phone: string | null;
+  driver_rating: number | null;
+  vehicle_model: string | null;
+  vehicle_number: string | null;
+  payment_method: string | null;
+  transaction_ref: string | null;
+  paid_at: string | null;
+  rating_stars: number | null;
+  rating_comment: string | null;
+}
+
+export interface ExpenseAnalytics {
+  summary: {
+    completed_rides: number;
+    cancelled_rides: number;
+    upcoming_rides: number;
+    total_spent: number;
+    total_km: number;
+    avg_fare: number;
+  };
+  monthly: {
+    month_key: string;
+    month_label: string;
+    trips: number;
+    spent: number;
+    km: number;
+  }[];
+  by_route: {
+    corridor: string;
+    route_name: string;
+    trips: number;
+    spent: number;
+    avg_km: number;
+    avg_min: number;
+  }[];
+  by_vehicle: {
+    vehicle_name: string;
+    trips: number;
+    spent: number;
+  }[];
+  ai_insights: {
+    total_analyzed_rides?: number;
+    ai_routed_share_pct?: number;
+    estimated_minutes_saved?: number;
+    estimated_fare_saved?: number;
+    peak_congestion_window?: string;
+    optimal_departure_tip?: string;
+    model_accuracy?: {
+      model_family: string;
+      duration_r2: number;
+      suitability_r2: number;
+    };
+  };
+}

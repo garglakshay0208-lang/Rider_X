@@ -1,0 +1,605 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  CreditCard,
+  KeyRound,
+  Navigation,
+  Phone,
+  Play,
+  Star,
+  XCircle,
+} from 'lucide-react';
+import { api, formatDateTime, formatINR } from '../api';
+import { RideMap } from '../components/RideMap';
+import { Ride } from '../types';
+
+export const RidesPage: React.FC = () => {
+  const [tab, setTab] = useState<'all' | 'active' | 'upcoming' | 'completed' | 'cancelled'>('all');
+  const [rides, setRides] = useState<Ride[]>([]);
+  const [selected, setSelected] = useState<Ride | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // OTP state
+  const [otpInput, setOtpInput] = useState('');
+  // Payment state
+  const [payMethod, setPayMethod] = useState<'upi' | 'cash'>('upi');
+  const [upiId, setUpiId] = useState('');
+  // Rating state
+  const [stars, setStars] = useState(5);
+  const [comment, setComment] = useState('');
+  const [selectedTags, setSelectedTags] = useState<string[]>(['Smooth Driving', 'AI Route Saved Time']);
+  // Cancel state
+  const [cancelReason, setCancelReason] = useState('Change of plans');
+  const [autoSim, setAutoSim] = useState(false);
+  const [feedbackMsg, setFeedbackMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const loadRides = async (keepId?: number) => {
+    setLoading(true);
+    try {
+      const res = await api.get(`/rides?status=${tab}`);
+      const list: Ride[] = res.data.rides || [];
+      setRides(list);
+      const target =
+        (keepId && list.find((r) => r.id === keepId)) ||
+        list.find((r) => ['in_progress', 'arriving', 'accepted', 'requested'].includes(r.status)) ||
+        list[0] ||
+        null;
+      setSelected(target);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadRides();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  // Live auto-simulation when user toggles "Simulate Live Drive"
+  useEffect(() => {
+    if (!autoSim || !selected || selected.status !== 'in_progress') return;
+    const timer = setInterval(async () => {
+      try {
+        if (selected.live_progress_pct >= 100) {
+          setAutoSim(false);
+          return;
+        }
+        const res = await api.post(`/rides/${selected.id}/progress`, {});
+        const updated: Ride = res.data.ride;
+        setSelected(updated);
+        setRides((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+        if (updated.live_progress_pct >= 100) {
+          setAutoSim(false);
+        }
+      } catch {
+        setAutoSim(false);
+      }
+    }, 1800);
+    return () => clearInterval(timer);
+  }, [autoSim, selected]);
+
+  const notify = (msg: string) => {
+    setErrorMsg('');
+    setFeedbackMsg(msg);
+    setTimeout(() => setFeedbackMsg(''), 4000);
+  };
+
+  const handleVerifyOtp = async () => {
+    if (!selected) return;
+    try {
+      const res = await api.post(`/rides/${selected.id}/verify-otp`, { otp: otpInput.trim() });
+      const updated: Ride = res.data.ride;
+      setSelected(updated);
+      setRides((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setOtpInput('');
+      notify('OTP verified! Journey has officially started.');
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || 'OTP verification failed.');
+    }
+  };
+
+  const handleAdvanceProgress = async () => {
+    if (!selected) return;
+    try {
+      const res = await api.post(`/rides/${selected.id}/progress`, {});
+      const updated: Ride = res.data.ride;
+      setSelected(updated);
+      setRides((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || 'Could not update live tracking.');
+    }
+  };
+
+  const handleCompleteRide = async () => {
+    if (!selected) return;
+    try {
+      setAutoSim(false);
+      const res = await api.post(`/rides/${selected.id}/complete`, {});
+      const updated: Ride = res.data.ride;
+      setSelected(updated);
+      setRides((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      notify('Ride completed! You can now settle payment (if pending) and leave a rating.');
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || 'Could not complete ride.');
+    }
+  };
+
+  const handlePay = async () => {
+    if (!selected) return;
+    try {
+      const timing = selected.status === 'completed' ? 'post_ride' : 'pre_ride';
+      const res = await api.post(`/rides/${selected.id}/pay`, {
+        method: payMethod,
+        payment_timing: timing,
+        upi_id: payMethod === 'upi' ? upiId : '',
+      });
+      const updated: Ride = res.data.ride;
+      setSelected(updated);
+      setRides((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      notify(`Payment successful (${res.data.transaction_ref})!`);
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || 'Payment failed.');
+    }
+  };
+
+  const handleRate = async () => {
+    if (!selected) return;
+    try {
+      const res = await api.post(`/rides/${selected.id}/rate`, {
+        stars,
+        tags: selectedTags,
+        comment,
+      });
+      const updated: Ride = res.data.ride;
+      setSelected(updated);
+      setRides((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      notify('Thank you! Your rating & feedback have been saved.');
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || 'Rating submission failed.');
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!selected) return;
+    try {
+      const res = await api.post(`/rides/${selected.id}/cancel`, { reason: cancelReason });
+      const updated: Ride = res.data.ride;
+      setSelected(updated);
+      setRides((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      notify('Ride cancelled cleanly.');
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || 'Cancellation failed.');
+    }
+  };
+
+  const tagOptions = ['Smooth Driving', 'AI Route Saved Time', 'Clean Cabin', 'Polite Driver', 'Punctual'];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold text-white flex items-center gap-2">
+            <Navigation className="h-6 w-6 text-emerald-400" />
+            Bookings Schedule, OTP & Live Tracking
+          </h1>
+          <p className="text-sm text-slate-400">
+            Manage upcoming, active, completed & cancelled bookings with real-time journey telemetry.
+          </p>
+        </div>
+
+        <div className="inline-flex flex-wrap rounded-xl bg-slate-900 p-1 border border-slate-800">
+          {(['all', 'active', 'upcoming', 'completed', 'cancelled'] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => setTab(t)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition ${
+                tab === t ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {feedbackMsg && (
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-3 text-xs font-semibold text-emerald-200">
+          {feedbackMsg}
+        </div>
+      )}
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs font-semibold text-rose-200">
+          {errorMsg}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left: Bookings List */}
+        <div className="lg:col-span-5 space-y-3 max-h-[760px] overflow-y-auto pr-1">
+          {loading ? (
+            <div className="glass-card rounded-2xl p-8 text-center text-sm text-slate-400">
+              Loading bookings...
+            </div>
+          ) : rides.length === 0 ? (
+            <div className="glass-card rounded-2xl p-8 text-center text-sm text-slate-400">
+              No bookings in this category.
+            </div>
+          ) : (
+            rides.map((r) => {
+              const active = selected?.id === r.id;
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => {
+                    setSelected(r);
+                    setAutoSim(false);
+                    setErrorMsg('');
+                  }}
+                  className={`w-full text-left rounded-lg border p-4 transition-colors ${
+                    active
+                      ? 'rx-accent-pill'
+                      : 'border-slate-800/90 bg-slate-900/50 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-xs font-bold text-cyan-300">{r.booking_code}</span>
+                    <span
+                      className={`rounded px-2 py-0.5 text-[11px] font-semibold capitalize ${
+                        r.status === 'completed'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : r.status === 'cancelled'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : r.status === 'upcoming'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-cyan-500/20 text-cyan-300'
+                      }`}
+                    >
+                      {r.status.replace('_', ' ')}
+                    </span>
+                  </div>
+                  <div className="mt-2 text-sm font-bold text-white">
+                    {r.pickup_name} → {r.drop_name}
+                  </div>
+                  <div className="mt-1 text-xs text-slate-400">
+                    {r.vehicle_name} • {r.selected_route_name}
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between text-xs border-t border-slate-800/70 pt-2">
+                    <span className="text-slate-400">
+                      {r.scheduled_at ? `Sched: ${formatDateTime(r.scheduled_at)}` : formatDateTime(r.created_at)}
+                    </span>
+                    <span className="font-mono font-bold text-white">{formatINR(r.final_fare)}</span>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {/* Right: Selected Ride Detail, OTP, Live Map, Payment, Rating */}
+        <div className="lg:col-span-7 space-y-4">
+          {selected ? (
+            <>
+              <RideMap
+                pickup={{ name: selected.pickup_name, lat: selected.pickup_lat, lng: selected.pickup_lng }}
+                drop={{ name: selected.drop_name, lat: selected.drop_lat, lng: selected.drop_lng }}
+                routes={[
+                  {
+                    id: 'active_route',
+                    name: selected.selected_route_name,
+                    route_type: selected.route_type,
+                    distance_km: selected.distance_km,
+                    estimated_duration_min: selected.estimated_duration_min,
+                    estimated_fare: selected.estimated_fare,
+                    traffic_level: (selected.traffic_level as any) || 'Smooth',
+                    delay_risk_pct: 12,
+                    ai_score: 94,
+                    ai_confidence: selected.ai_confidence,
+                    is_shortest_distance: false,
+                    is_ai_recommended: true,
+                    color: '#06B6D4',
+                    polyline:
+                      selected.route_polyline && selected.route_polyline.length >= 2
+                        ? selected.route_polyline
+                        : [
+                            [selected.pickup_lat, selected.pickup_lng],
+                            [selected.drop_lat, selected.drop_lng],
+                          ],
+                    ai_explanation: selected.ai_reason,
+                  },
+                ]}
+                selectedRouteId="active_route"
+                liveVehicle={
+                  selected.status === 'in_progress' || selected.status === 'arriving'
+                    ? {
+                        lat: selected.current_lat,
+                        lng: selected.current_lng,
+                        label: `${selected.driver_name || 'Driver'} • ${selected.live_progress_pct}% complete`,
+                      }
+                    : null
+                }
+                heightClass="h-[320px]"
+              />
+
+              {/* Ride Telemetry & Driver Info */}
+              <div className="glass-card rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs text-slate-400">
+                      Booking <span className="font-mono text-cyan-300 font-bold">{selected.booking_code}</span> •{' '}
+                      {selected.vehicle_name}
+                    </div>
+                    <h2 className="text-lg font-extrabold text-white mt-0.5">
+                      {selected.pickup_name} → {selected.drop_name}
+                    </h2>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-mono text-xl font-extrabold text-emerald-400">
+                      {formatINR(selected.final_fare)}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {selected.distance_km} km • {selected.estimated_duration_min} min
+                    </div>
+                  </div>
+                </div>
+
+                {selected.driver_name && (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs text-slate-400">Assigned Driver</div>
+                      <div className="text-sm font-bold text-white">
+                        {selected.driver_name} <span className="text-amber-300">★ {selected.driver_rating}</span>
+                      </div>
+                      <div className="text-xs text-slate-400">
+                        {selected.vehicle_model} • <span className="font-mono">{selected.vehicle_number}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs text-slate-300 border border-slate-800">
+                        <Phone className="h-3.5 w-3.5 text-emerald-400" />
+                        {selected.driver_phone}
+                      </span>
+                      <div className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-center">
+                        <div className="text-[11px] text-cyan-300">Start OTP</div>
+                        <div className="font-mono text-base font-bold text-white">{selected.otp_code}</div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* OTP Verification Gate */}
+                {!selected.otp_verified && !['completed', 'cancelled'].includes(selected.status) && (
+                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-2.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+                      <KeyRound className="h-4 w-4" />
+                      OTP Verification Required Before Ride Starts
+                    </div>
+                    <p className="text-xs text-slate-300">
+                      Share OTP <strong className="font-mono text-white">{selected.otp_code}</strong> with your driver (or verify below to simulate driver boarding check).
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        value={otpInput}
+                        onChange={(e) => setOtpInput(e.target.value)}
+                        placeholder={`Enter ${selected.otp_code}`}
+                        maxLength={4}
+                        className="w-36 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm font-bold text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleVerifyOtp}
+                        className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 transition"
+                      >
+                        Verify OTP & Start Ride
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Live Progress Controls */}
+                {selected.status === 'in_progress' && (
+                  <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-emerald-300">
+                        Live Route Telemetry • {selected.live_progress_pct}% Complete
+                      </span>
+                      <span className="font-mono text-xs text-slate-300">
+                        Remaining: {Math.max(0, Math.round(selected.estimated_duration_min * (1 - selected.live_progress_pct / 100)))} min
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full rounded bg-slate-900 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-400 transition-all duration-500"
+                        style={{ width: `${selected.live_progress_pct}%` }}
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAutoSim((s) => !s)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-3.5 py-2 text-xs font-bold text-slate-950"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        {autoSim ? 'Pause Live Simulation' : 'Simulate Live Drive'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAdvanceProgress}
+                        className="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:border-cyan-400"
+                      >
+                        Step +18% Along Route
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCompleteRide}
+                        className="ml-auto inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                      >
+                        <CheckCircle2 className="h-4 w-4" /> Complete Journey
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Payment Section (Pre or Post Ride, UPI or Cash) */}
+                {selected.status !== 'cancelled' && (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                        <CreditCard className="h-4 w-4 text-cyan-400" />
+                        Payment Status
+                      </span>
+                      <span
+                        className={`rounded px-2 py-0.5 text-[11px] font-semibold capitalize ${
+                          selected.payment_status === 'paid'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {selected.payment_status} ({selected.payment_timing.replace('_', '-')})
+                      </span>
+                    </div>
+
+                    {selected.payment_status === 'paid' ? (
+                      <div className="text-xs text-slate-400">
+                        Paid via <strong className="uppercase text-white">{selected.payment_method || 'UPI'}</strong> • Ref:{' '}
+                        <span className="font-mono text-cyan-300">{selected.transaction_ref || 'SETTLED'}</span> •{' '}
+                        {formatDateTime(selected.paid_at)}
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5 mt-2">
+                        <div className="flex flex-wrap gap-2">
+                          {(['upi', 'cash'] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setPayMethod(m)}
+                              className={`rounded-lg border px-4 py-1.5 text-xs font-bold uppercase ${
+                                payMethod === m
+                                  ? 'border-cyan-400 bg-cyan-500/15 text-cyan-200'
+                                  : 'border-slate-800 bg-slate-900 text-slate-400'
+                              }`}
+                            >
+                              {m}
+                            </button>
+                          ))}
+                          {payMethod === 'upi' && (
+                            <input
+                              value={upiId}
+                              onChange={(e) => setUpiId(e.target.value)}
+                              placeholder="UPI ID (e.g. name@okbank)"
+                              className="flex-1 min-w-[160px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={handlePay}
+                            className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                          >
+                            Pay {formatINR(selected.final_fare)} Now
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Rating & Feedback (after completion) */}
+                {selected.status === 'completed' && (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
+                    <div className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <Star className="h-4 w-4 text-amber-400" />
+                      Ride Rating & Feedback
+                    </div>
+                    {selected.rating_stars ? (
+                      <div className="text-xs text-slate-300">
+                        You rated <strong className="text-amber-300">{selected.rating_stars} / 5 ★</strong> —{' '}
+                        <span className="italic text-slate-400">"{selected.rating_comment || 'Great ride!'}"</span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-1.5">
+                          {[1, 2, 3, 4, 5].map((s) => (
+                            <button
+                              key={s}
+                              type="button"
+                              onClick={() => setStars(s)}
+                              className={`p-1 ${s <= stars ? 'text-amber-400' : 'text-slate-600'}`}
+                            >
+                              <Star className="h-5 w-5 fill-current" />
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {tagOptions.map((tg) => {
+                            const has = selectedTags.includes(tg);
+                            return (
+                              <button
+                                key={tg}
+                                type="button"
+                                onClick={() =>
+                                  setSelectedTags((prev) =>
+                                    has ? prev.filter((x) => x !== tg) : [...prev, tg]
+                                  )
+                                }
+                                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold border ${
+                                  has
+                                    ? 'border-cyan-400 bg-cyan-500/15 text-cyan-200'
+                                    : 'border-slate-800 bg-slate-900 text-slate-400'
+                                }`}
+                              >
+                                {tg}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            value={comment}
+                            onChange={(e) => setComment(e.target.value)}
+                            placeholder="Share feedback on driver & AI route..."
+                            className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleRate}
+                            className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
+                          >
+                            Submit Rating
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Cancellation */}
+                {!['completed', 'cancelled'].includes(selected.status) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                    <input
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      placeholder="Cancellation reason"
+                      className="flex-1 min-w-[180px] rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-300"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCancel}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-300 hover:bg-rose-500/20"
+                    >
+                      <XCircle className="h-4 w-4" /> Cancel Booking
+                    </button>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="glass-card rounded-2xl p-12 text-center text-slate-400">
+              Select a booking on the left to view live map, OTP, payment, and route telemetry.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

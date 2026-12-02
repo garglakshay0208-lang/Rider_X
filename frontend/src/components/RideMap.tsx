@@ -1,0 +1,239 @@
+import React, { useEffect, useRef } from 'react';
+import L from 'leaflet';
+import { RankedDriver, RouteOption } from '../types';
+import { useTheme } from '../context/ThemeContext';
+
+interface RideMapProps {
+  pickup: { name: string; lat: number; lng: number } | null;
+  drop: { name: string; lat: number; lng: number } | null;
+  routes?: RouteOption[];
+  selectedRouteId?: string | null;
+  onSelectRoute?: (route: RouteOption) => void;
+  drivers?: RankedDriver[];
+  liveVehicle?: { lat: number; lng: number; label?: string } | null;
+  onMapClick?: (lat: number, lng: number) => void;
+  heightClass?: string;
+}
+
+const makePin = (color: string, label: string) =>
+  L.divIcon({
+    className: 'custom-rx-pin',
+    html: `<div style="width:24px;height:24px;border-radius:6px;background:${color};border:2px solid #0F1115;color:#0F1115;font-weight:700;font-size:11px;display:flex;align-items:center;justify-content:center;">${label}</div>`,
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+  });
+
+const makeDriverPin = (name: string) =>
+  L.divIcon({
+    className: 'custom-rx-driver',
+    html: `<div title="${name}" style="width:20px;height:20px;border-radius:4px;background:#10B981;border:2px solid #0F1115;color:#0F1115;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;">D</div>`,
+    iconSize: [20, 20],
+    iconAnchor: [10, 10],
+  });
+
+function resolveTileConfig(theme: 'dark' | 'light'): {
+  url: string;
+  attribution: string;
+  subdomains?: string[];
+} {
+  const customTemplate = import.meta.env.VITE_MAP_TILE_URL;
+  const apiKey = import.meta.env.VITE_MAP_API_KEY || '';
+  if (customTemplate) {
+    const resolvedUrl = customTemplate
+      .replace('{apiKey}', apiKey)
+      .replace('{l}', 'm');
+    const isGoogleVt = resolvedUrl.includes('google.com/vt');
+    return {
+      url: resolvedUrl,
+      attribution: isGoogleVt
+        ? '&copy; Google Maps'
+        : '&copy; Custom Map Provider &copy; OpenStreetMap',
+      subdomains: isGoogleVt ? ['mt0', 'mt1', 'mt2', 'mt3'] : ['a', 'b', 'c'],
+    };
+  }
+  if (theme === 'light') {
+    return {
+      url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+      attribution: '&copy; OpenStreetMap &copy; CARTO',
+    };
+  }
+  return {
+    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+  };
+}
+
+export const RideMap: React.FC<RideMapProps> = ({
+  pickup,
+  drop,
+  routes = [],
+  selectedRouteId,
+  onSelectRoute,
+  drivers = [],
+  liveVehicle = null,
+  onMapClick,
+  heightClass = 'h-[430px]',
+}) => {
+  const { theme } = useTheme();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const layerGroupRef = useRef<L.LayerGroup | null>(null);
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const map = L.map(containerRef.current, {
+      center: [28.6139, 77.209],
+      zoom: 12,
+      zoomControl: true,
+    });
+
+    const cfg = resolveTileConfig(theme);
+    const tile = L.tileLayer(cfg.url, {
+      attribution: cfg.attribution,
+      maxZoom: 20,
+      ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
+    });
+
+    // Fallback automatically to standard OpenStreetMap tiles if CARTO is blocked
+    let switchedToFallback = false;
+    tile.on('tileerror', () => {
+      if (!switchedToFallback && !import.meta.env.VITE_MAP_TILE_URL) {
+        switchedToFallback = true;
+        tile.setUrl('https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+      }
+    });
+
+    tile.addTo(map);
+    const group = L.layerGroup().addTo(map);
+    mapRef.current = map;
+    tileLayerRef.current = tile;
+    layerGroupRef.current = group;
+
+    const invalidateTimer = window.setTimeout(() => map.invalidateSize(), 150);
+    const resizeObs = new ResizeObserver(() => map.invalidateSize());
+    resizeObs.observe(containerRef.current);
+
+    return () => {
+      window.clearTimeout(invalidateTimer);
+      resizeObs.disconnect();
+      map.remove();
+      mapRef.current = null;
+      tileLayerRef.current = null;
+      layerGroupRef.current = null;
+    };
+  }, []);
+
+  // Update map tiles immediately when switching between Light and Dark themes
+  useEffect(() => {
+    if (!tileLayerRef.current || import.meta.env.VITE_MAP_TILE_URL) return;
+    const cfg = resolveTileConfig(theme);
+    tileLayerRef.current.setUrl(cfg.url);
+  }, [theme]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !onMapClick) return;
+    const handler = (e: L.LeafletMouseEvent) => {
+      onMapClick(Number(e.latlng.lat.toFixed(5)), Number(e.latlng.lng.toFixed(5)));
+    };
+    map.on('click', handler);
+    return () => {
+      map.off('click', handler);
+    };
+  }, [onMapClick]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const group = layerGroupRef.current;
+    if (!map || !group) return;
+
+    group.clearLayers();
+    const boundsPts: L.LatLngExpression[] = [];
+
+    const orderedRoutes = [...routes].sort((a, b) => {
+      const aSel = a.id === selectedRouteId ? 1 : 0;
+      const bSel = b.id === selectedRouteId ? 1 : 0;
+      return aSel - bSel;
+    });
+
+    for (const r of orderedRoutes) {
+      if (!r.polyline || r.polyline.length < 2) continue;
+      const isSelected = r.id === selectedRouteId || (!selectedRouteId && r.is_ai_recommended);
+      const poly = L.polyline(r.polyline, {
+        color: r.color || (r.is_ai_recommended ? '#06B6D4' : '#64748B'),
+        weight: isSelected ? 6 : 3.5,
+        opacity: isSelected ? 0.95 : 0.45,
+        dashArray: isSelected ? undefined : '7 7',
+      });
+      poly.bindPopup(
+        `<div style="min-width:170px">
+          <div style="font-weight:700;color:${r.color || '#06B6D4'}">${r.name}</div>
+          <div style="font-size:12px;margin-top:4px">${r.distance_km} km • ${r.estimated_duration_min} min • ₹${r.estimated_fare}</div>
+          <div style="font-size:11px;color:#94a3b8;margin-top:2px">Traffic: ${r.traffic_level} • AI Score: ${r.ai_score}</div>
+        </div>`
+      );
+      if (onSelectRoute) {
+        poly.on('click', () => onSelectRoute(r));
+      }
+      poly.addTo(group);
+      r.polyline.forEach((pt) => boundsPts.push(pt));
+    }
+
+    if (pickup) {
+      L.marker([pickup.lat, pickup.lng], { icon: makePin('#06B6D4', 'P') })
+        .bindPopup(`<b>Pickup:</b> ${pickup.name}`)
+        .addTo(group);
+      boundsPts.push([pickup.lat, pickup.lng]);
+    }
+
+    if (drop) {
+      L.marker([drop.lat, drop.lng], { icon: makePin('#F59E0B', 'D') })
+        .bindPopup(`<b>Destination:</b> ${drop.name}`)
+        .addTo(group);
+      boundsPts.push([drop.lat, drop.lng]);
+    }
+
+    for (const drv of drivers) {
+      L.marker([drv.current_lat, drv.current_lng], { icon: makeDriverPin(drv.name) })
+        .bindPopup(
+          `<div><b>${drv.name}</b> (${drv.rating_avg}★)<br/><span style="font-size:12px">${drv.vehicle_model} • ${drv.vehicle_number}</span><br/><span style="font-size:11px;color:#10B981">${drv.pickup_eta_min ?? 4} min away</span></div>`
+        )
+        .addTo(group);
+      boundsPts.push([drv.current_lat, drv.current_lng]);
+    }
+
+    if (liveVehicle) {
+      L.marker([liveVehicle.lat, liveVehicle.lng], { icon: makePin('#10B981', 'RX') })
+        .bindPopup(`<b>Live Driver Telemetry</b><br/>${liveVehicle.label || 'En route'}`)
+        .addTo(group);
+      boundsPts.push([liveVehicle.lat, liveVehicle.lng]);
+    }
+
+    if (boundsPts.length >= 2) {
+      map.fitBounds(L.latLngBounds(boundsPts), { padding: [42, 42], maxZoom: 14 });
+    } else if (boundsPts.length === 1) {
+      map.setView(boundsPts[0], 13);
+    }
+  }, [pickup, drop, routes, selectedRouteId, drivers, liveVehicle, onSelectRoute]);
+
+  return (
+    <div className={`relative w-full overflow-hidden rounded-lg border border-slate-800/80 ${heightClass}`}>
+      <div ref={containerRef} className="h-full w-full z-0" />
+      <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-wrap gap-2">
+        <span className="rounded bg-slate-950/90 px-2 py-1 text-[11px] font-medium text-cyan-300 border border-slate-700">
+          P Pickup
+        </span>
+        <span className="rounded bg-slate-950/90 px-2 py-1 text-[11px] font-medium text-amber-300 border border-slate-700">
+          D Destination
+        </span>
+        {drivers.length > 0 && (
+          <span className="rounded bg-slate-950/90 px-2 py-1 text-[11px] font-medium text-emerald-300 border border-slate-700">
+            D Drivers
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
