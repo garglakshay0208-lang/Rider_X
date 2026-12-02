@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Rider X — AI-Powered Smart Ride Booking & Route Intelligence Platform
 
 A full-stack intelligent ride booking and route optimization system built for Windows with:
@@ -36,3 +37,6 @@ A full-stack intelligent ride booking and route optimization system built for Wi
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\stop_all.ps1
    ```
+=======
+# Rider_X
+>>>>>>> 61b855500a274edead750f10597856eaa9853013
