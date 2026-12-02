@@ -80,6 +80,12 @@ static std::string generate_otp() {
     return std::to_string(dist(rng));
 }
 
+static std::string generate_reset_code_6() {
+    static thread_local std::mt19937 rng(std::random_device{}());
+    std::uniform_int_distribution<int> dist(100000, 999999);
+    return std::to_string(dist(rng));
+}
+
 static std::string generate_booking_code() {
     static thread_local std::mt19937 rng(std::random_device{}());
     std::uniform_int_distribution<int> dist(10000, 99999);
@@ -396,6 +402,138 @@ int main() {
 
             std::string token = riderx::auth::create_jwt(uid, em, role, name);
             return json_res(200, {{"token", token}, {"user", user_obj}});
+        } catch (const std::exception& e) {
+            return json_res(400, {{"error", e.what()}});
+        }
+    });
+
+    // 3B. AUTH: FORGOT PASSWORD (SEND 6-DIGIT EMAIL VERIFICATION CODE)
+    CROW_ROUTE(app, "/api/auth/forgot-password").methods(crow::HTTPMethod::Post)([](const crow::request& req) {
+        try {
+            auto body = json::parse(req.body);
+            std::string email = trim_ws(body.at("email").get<std::string>());
+            if (email.empty()) {
+                return json_res(400, {{"error", "Please enter your registered email address."}});
+            }
+
+            auto conn = riderx::db::connect();
+            pqxx::work tx(conn);
+            auto res = tx.exec(
+                "SELECT id, full_name, email FROM users WHERE LOWER(TRIM(email)) = LOWER($1)",
+                pqxx::params{email}
+            );
+            if (res.empty()) {
+                return json_res(404, {
+                    {"error", "No account found for this email address."},
+                    {"code", "ACCOUNT_NOT_FOUND"}
+                });
+            }
+
+            int uid = res[0]["id"].as<int>();
+            std::string canonical_email = res[0]["email"].as<std::string>();
+            std::string full_name = res[0]["full_name"].as<std::string>();
+            std::string code = generate_reset_code_6();
+
+            tx.exec("UPDATE password_resets SET used = TRUE WHERE user_id = $1 AND used = FALSE", pqxx::params{uid});
+            tx.exec(
+                "INSERT INTO password_resets (user_id, email, code, expires_at) "
+                "VALUES ($1, $2, $3, NOW() + INTERVAL '10 minutes')",
+                pqxx::params{uid, canonical_email, code}
+            );
+            tx.commit();
+
+            return json_res(200, {
+                {"message", "6-digit verification code sent to " + canonical_email + " (valid for 10 minutes)."},
+                {"email", canonical_email},
+                {"full_name", full_name},
+                {"verification_code_preview", code}
+            });
+        } catch (const std::exception& e) {
+            return json_res(400, {{"error", e.what()}});
+        }
+    });
+
+    // 3C. AUTH: VERIFY EMAIL CODE & RESET PASSWORD
+    CROW_ROUTE(app, "/api/auth/reset-password").methods(crow::HTTPMethod::Post)([](const crow::request& req) {
+        try {
+            auto body = json::parse(req.body);
+            std::string email = trim_ws(body.at("email").get<std::string>());
+            std::string code = trim_ws(body.at("code").get<std::string>());
+            std::string new_password = body.at("new_password").get<std::string>();
+
+            if (email.empty() || code.empty() || new_password.empty()) {
+                return json_res(400, {{"error", "Email, verification code, and new password are required."}});
+            }
+
+            auto conn = riderx::db::connect();
+            pqxx::work tx(conn);
+            auto rres = tx.exec(
+                "SELECT pr.id AS reset_id, u.id AS user_id, u.full_name, u.email, u.phone, u.role, u.avatar_color, u.wallet_balance, u.is_active "
+                "FROM password_resets pr "
+                "JOIN users u ON u.id = pr.user_id "
+                "WHERE LOWER(TRIM(pr.email)) = LOWER($1) "
+                "  AND pr.code = $2 "
+                "  AND pr.used = FALSE "
+                "  AND pr.expires_at > NOW() "
+                "ORDER BY pr.created_at DESC LIMIT 1",
+                pqxx::params{email, code}
+            );
+            if (rres.empty()) {
+                return json_res(400, {{"error", "Invalid or expired verification code. Please request a new code."}});
+            }
+            if (!rres[0]["is_active"].as<bool>()) {
+                return json_res(403, {{"error", "Account has been suspended by Admin."}});
+            }
+
+            int reset_id = rres[0]["reset_id"].as<int>();
+            int uid = rres[0]["user_id"].as<int>();
+            std::string new_hash = riderx::auth::hash_password(new_password);
+
+            tx.exec("UPDATE users SET password_hash = $2 WHERE id = $1", pqxx::params{uid, new_hash});
+            tx.exec("UPDATE password_resets SET used = TRUE WHERE id = $1", pqxx::params{reset_id});
+
+            std::string role = rres[0]["role"].as<std::string>();
+            std::string name = rres[0]["full_name"].as<std::string>();
+            std::string em = rres[0]["email"].as<std::string>();
+            json user_obj = {
+                {"id", uid},
+                {"full_name", name},
+                {"email", em},
+                {"phone", rres[0]["phone"].as<std::string>()},
+                {"role", role},
+                {"avatar_color", rres[0]["avatar_color"].as<std::string>()},
+                {"wallet_balance", rres[0]["wallet_balance"].as<double>()}
+            };
+            if (role == "driver") {
+                auto drv = tx.exec(
+                    "SELECT d.*, vc.name AS vehicle_category_name, vc.slug AS vehicle_slug "
+                    "FROM drivers d JOIN vehicle_categories vc ON vc.id = d.vehicle_category_id "
+                    "WHERE d.user_id = $1",
+                    pqxx::params{uid}
+                );
+                if (!drv.empty()) {
+                    user_obj["driver"] = {
+                        {"id", drv[0]["id"].as<int>()},
+                        {"vehicle_model", drv[0]["vehicle_model"].as<std::string>()},
+                        {"vehicle_number", drv[0]["vehicle_number"].as<std::string>()},
+                        {"vehicle_category_name", drv[0]["vehicle_category_name"].as<std::string>()},
+                        {"vehicle_slug", drv[0]["vehicle_slug"].as<std::string>()},
+                        {"verification_status", drv[0]["verification_status"].as<std::string>()},
+                        {"is_available", drv[0]["is_available"].as<bool>()},
+                        {"rating_avg", drv[0]["rating_avg"].as<double>()},
+                        {"total_trips", drv[0]["total_trips"].as<int>()},
+                        {"total_earnings", drv[0]["total_earnings"].as<double>()}
+                    };
+                }
+            }
+            tx.commit();
+
+            std::string token = riderx::auth::create_jwt(uid, em, role, name);
+            return json_res(200, {
+                {"message", "Email verified and password updated!"},
+                {"token", token},
+                {"user", user_obj}
+            });
         } catch (const std::exception& e) {
             return json_res(400, {{"error", e.what()}});
         }

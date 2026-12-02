@@ -1,6 +1,7 @@
 -- Rider X PostgreSQL 18 Schema
 -- AI-Powered Smart Ride Booking and Route Intelligence Platform
 
+DROP TABLE IF EXISTS password_resets CASCADE;
 DROP TABLE IF EXISTS support_tickets CASCADE;
 DROP TABLE IF EXISTS ratings CASCADE;
 DROP TABLE IF EXISTS payments CASCADE;
@@ -170,5 +171,15 @@ CREATE TABLE support_tickets (
     subject VARCHAR(160) NOT NULL,
     message TEXT NOT NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'open',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE password_resets (
+    id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email VARCHAR(160) NOT NULL,
+    code VARCHAR(10) NOT NULL,
+    used BOOLEAN DEFAULT FALSE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );

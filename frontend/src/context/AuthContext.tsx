@@ -8,6 +8,7 @@ interface AuthContextValue {
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
   register: (payload: Record<string, unknown>) => Promise<User>;
+  setSession: (token: string, user: User) => void;
   logout: () => void;
   refreshMe: () => Promise<void>;
 }
@@ -66,6 +67,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return u;
   };
 
+  const setSession = (t: string, u: User) => {
+    localStorage.setItem('riderx_token', t);
+    localStorage.setItem('riderx_user', JSON.stringify(u));
+    setToken(t);
+    setUser(u);
+  };
+
   const logout = () => {
     localStorage.removeItem('riderx_token');
     localStorage.removeItem('riderx_user');
@@ -74,7 +82,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, register, logout, refreshMe }}>
+    <AuthContext.Provider value={{ user, token, loading, login, register, setSession, logout, refreshMe }}>
       {children}
     </AuthContext.Provider>
   );
