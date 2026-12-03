@@ -1,0 +1,18 @@
+{
+  "name": "riderx-smart-mobility",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Rider X - AI Smart Mobility & Route Intelligence Platform (Frontend + Netlify Serverless API)",
+  "scripts": {
+    "build:frontend": "npm --prefix frontend install && npm --prefix frontend run build",
+    "typecheck:functions": "tsc --noEmit -p tsconfig.functions.json"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.12",
+    "@netlify/functions": "^6.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.6.3"
+  }
+}
