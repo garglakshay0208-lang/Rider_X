@@ -1,7 +1,9 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { RankedDriver, RouteOption } from '../types';
 import { useTheme } from '../context/ThemeContext';
+
+type MapStyleMode = 'roadmap' | 'satellite' | 'street' | 'dark';
 
 interface RideMapProps {
   pickup: { name: string; lat: number; lng: number } | null;
@@ -31,17 +33,42 @@ const makeDriverPin = (name: string) =>
     iconAnchor: [10, 10],
   });
 
-function resolveTileConfig(theme: 'dark' | 'light'): {
+function resolveTileConfig(
+  mode: MapStyleMode,
+  _theme: 'dark' | 'light',
+): {
   url: string;
   attribution: string;
-  subdomains?: string[];
+  subdomains: string[];
 } {
   const customTemplate = import.meta.env.VITE_MAP_TILE_URL;
   const apiKey = import.meta.env.VITE_MAP_API_KEY || '';
+
+  if (mode === 'satellite') {
+    return {
+      url: 'https://{s}.google.com/vt/lyrs=s,h&x={x}&y={y}&z={z}',
+      attribution: '&copy; Google Satellite',
+      subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+    };
+  }
+  if (mode === 'street') {
+    return {
+      url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+      attribution: '&copy; OpenStreetMap contributors',
+      subdomains: ['a', 'b', 'c'],
+    };
+  }
+  if (mode === 'dark') {
+    return {
+      url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+      attribution: '&copy; OpenStreetMap &copy; CARTO',
+      subdomains: ['a', 'b', 'c'],
+    };
+  }
+
+  // Default 'roadmap' uses Google Maps tiles (matching customTemplate or public Google VT)
   if (customTemplate) {
-    const resolvedUrl = customTemplate
-      .replace('{apiKey}', apiKey)
-      .replace('{l}', 'm');
+    const resolvedUrl = customTemplate.replace('{apiKey}', apiKey).replace('{l}', 'm');
     const isGoogleVt = resolvedUrl.includes('google.com/vt');
     return {
       url: resolvedUrl,
@@ -51,15 +78,11 @@ function resolveTileConfig(theme: 'dark' | 'light'): {
       subdomains: isGoogleVt ? ['mt0', 'mt1', 'mt2', 'mt3'] : ['a', 'b', 'c'],
     };
   }
-  if (theme === 'light') {
-    return {
-      url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-    };
-  }
+
   return {
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    url: 'https://{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    attribution: '&copy; Google Maps',
+    subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
   };
 }
 
@@ -75,6 +98,7 @@ export const RideMap: React.FC<RideMapProps> = ({
   heightClass = 'h-[430px]',
 }) => {
   const { theme } = useTheme();
+  const [mapMode, setMapMode] = useState<MapStyleMode>('roadmap');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
@@ -89,17 +113,17 @@ export const RideMap: React.FC<RideMapProps> = ({
       zoomControl: true,
     });
 
-    const cfg = resolveTileConfig(theme);
+    const cfg = resolveTileConfig(mapMode, theme);
     const tile = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
       maxZoom: 20,
-      ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
+      subdomains: cfg.subdomains,
     });
 
-    // Fallback automatically to standard OpenStreetMap tiles if CARTO is blocked
+    // Fallback automatically to OpenStreetMap if a tile host fails
     let switchedToFallback = false;
     tile.on('tileerror', () => {
-      if (!switchedToFallback && !import.meta.env.VITE_MAP_TILE_URL) {
+      if (!switchedToFallback) {
         switchedToFallback = true;
         tile.setUrl('https://tile.openstreetmap.org/{z}/{x}/{y}.png');
       }
@@ -125,12 +149,29 @@ export const RideMap: React.FC<RideMapProps> = ({
     };
   }, []);
 
-  // Update map tiles immediately when switching between Light and Dark themes
+  // Update map tiles when user switches map style or theme
   useEffect(() => {
-    if (!tileLayerRef.current || import.meta.env.VITE_MAP_TILE_URL) return;
-    const cfg = resolveTileConfig(theme);
-    tileLayerRef.current.setUrl(cfg.url);
-  }, [theme]);
+    const map = mapRef.current;
+    if (!map) return;
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+    }
+    const cfg = resolveTileConfig(mapMode, theme);
+    const nextTile = L.tileLayer(cfg.url, {
+      attribution: cfg.attribution,
+      maxZoom: 20,
+      subdomains: cfg.subdomains,
+    });
+    let switchedToFallback = false;
+    nextTile.on('tileerror', () => {
+      if (!switchedToFallback) {
+        switchedToFallback = true;
+        nextTile.setUrl('https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+      }
+    });
+    nextTile.addTo(map);
+    tileLayerRef.current = nextTile;
+  }, [mapMode, theme]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -219,8 +260,31 @@ export const RideMap: React.FC<RideMapProps> = ({
   }, [pickup, drop, routes, selectedRouteId, drivers, liveVehicle, onSelectRoute]);
 
   return (
-    <div className={`relative w-full overflow-hidden rounded-lg border border-slate-800/80 ${heightClass}`}>
+    <div className={`relative w-full min-h-[300px] overflow-hidden rounded-lg border border-slate-800/80 ${heightClass}`}>
       <div ref={containerRef} className="h-full w-full z-0" />
+      <div className="absolute top-3 right-3 z-[400] flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-950/90 p-1 shadow-lg">
+        {(
+          [
+            { id: 'roadmap', label: 'Google Map' },
+            { id: 'satellite', label: 'Satellite' },
+            { id: 'street', label: 'Street' },
+            { id: 'dark', label: 'Dark' },
+          ] as { id: MapStyleMode; label: string }[]
+        ).map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            onClick={() => setMapMode(m.id)}
+            className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+              mapMode === m.id
+                ? 'bg-amber-400 text-slate-950'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
       <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-wrap gap-2">
         <span className="rounded bg-slate-950/90 px-2 py-1 text-[11px] font-medium text-cyan-300 border border-slate-700">
           P Pickup

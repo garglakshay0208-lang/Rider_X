@@ -3,6 +3,10 @@
   publish = "frontend/dist"
   functions = "netlify/functions"
 
+[build.environment]
+  VITE_MAP_TILE_URL = "https://{s}.google.com/vt/lyrs={l}&x={x}&y={y}&z={z}"
+  VITE_MAP_API_KEY = "public-tile-mode"
+
 [functions]
   node_bundler = "esbuild"
 

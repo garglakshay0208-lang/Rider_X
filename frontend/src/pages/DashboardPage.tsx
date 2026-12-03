@@ -13,20 +13,36 @@ import {
   Wallet,
 } from 'lucide-react';
 import { api, formatDateTime, formatINR } from '../api';
+import { RideMap } from '../components/RideMap';
 import { useAuth } from '../context/AuthContext';
-import { ExpenseAnalytics, Ride } from '../types';
+import { ExpenseAnalytics, Ride, RouteAnalysisResponse } from '../types';
 
 export const DashboardPage: React.FC = () => {
   const { user } = useAuth();
   const [rides, setRides] = useState<Ride[]>([]);
   const [analytics, setAnalytics] = useState<ExpenseAnalytics | null>(null);
+  const [previewRoutes, setPreviewRoutes] = useState<RouteAnalysisResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    Promise.all([api.get('/rides'), api.get('/analytics/expenses')])
-      .then(([rRes, aRes]) => {
+    Promise.all([
+      api.get('/rides'),
+      api.get('/analytics/expenses'),
+      api.post<RouteAnalysisResponse>('/routes/analyze', {
+        pickup_lat: 28.6315,
+        pickup_lng: 77.2167,
+        drop_lat: 28.5562,
+        drop_lng: 77.1,
+        vehicle_category_id: 6,
+        departure_hour: new Date().getHours(),
+        pickup_name: 'Connaught Place (Central Park)',
+        drop_name: 'IGI Airport Terminal 3',
+      }),
+    ])
+      .then(([rRes, aRes, routeRes]) => {
         setRides(rRes.data.rides || []);
         setAnalytics(aRes.data);
+        setPreviewRoutes(routeRes.data);
       })
       .finally(() => setLoading(false));
   }, []);
@@ -154,6 +170,73 @@ export const DashboardPage: React.FC = () => {
             </Link>
           </div>
         </div>
+      </div>
+
+      {/* Interactive Live Corridor Map */}
+      <div className="glass-card rounded-lg p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-white">
+              {activeRide ? `Live Tracking · ${activeRide.booking_code}` : 'Live Google Map & AI Route Preview'}
+            </h2>
+            <p className="text-xs text-slate-400">
+              {activeRide
+                ? `${activeRide.pickup_name} → ${activeRide.drop_name} (${activeRide.selected_route_name})`
+                : previewRoutes?.route_analysis?.ai_summary ||
+                  'Interactive corridor map with live multi-route overlays and verified nearby captains.'}
+            </p>
+          </div>
+          <Link to="/book" className="text-xs font-semibold rx-accent-text hover:underline">
+            Open Full Map & Planner →
+          </Link>
+        </div>
+
+        <RideMap
+          pickup={
+            activeRide
+              ? { name: activeRide.pickup_name, lat: activeRide.pickup_lat, lng: activeRide.pickup_lng }
+              : { name: 'Connaught Place (Central Park)', lat: 28.6315, lng: 77.2167 }
+          }
+          drop={
+            activeRide
+              ? { name: activeRide.drop_name, lat: activeRide.drop_lat, lng: activeRide.drop_lng }
+              : { name: 'IGI Airport Terminal 3', lat: 28.5562, lng: 77.1 }
+          }
+          routes={
+            activeRide
+              ? [
+                  {
+                    id: 'active',
+                    name: activeRide.selected_route_name,
+                    route_type: activeRide.route_type,
+                    distance_km: activeRide.distance_km,
+                    estimated_duration_min: activeRide.estimated_duration_min,
+                    estimated_fare: activeRide.estimated_fare,
+                    traffic_level: (activeRide.traffic_level as 'Smooth' | 'Moderate' | 'Heavy') || 'Smooth',
+                    delay_risk_pct: 5,
+                    ai_score: 96,
+                    ai_confidence: activeRide.ai_confidence,
+                    is_shortest_distance: false,
+                    is_ai_recommended: true,
+                    color: '#10B981',
+                    polyline: activeRide.route_polyline,
+                    ai_explanation: activeRide.ai_reason,
+                  },
+                ]
+              : previewRoutes?.route_analysis?.routes || []
+          }
+          drivers={activeRide ? [] : previewRoutes?.ranked_drivers || []}
+          liveVehicle={
+            activeRide
+              ? {
+                  lat: activeRide.current_lat,
+                  lng: activeRide.current_lng,
+                  label: activeRide.driver_name || 'Captain En Route',
+                }
+              : null
+          }
+          heightClass="h-[340px]"
+        />
       </div>
 
       {/* Quick Navigation Tiles + Recent Activity */}
