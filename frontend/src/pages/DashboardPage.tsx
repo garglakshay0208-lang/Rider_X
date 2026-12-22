@@ -296,57 +296,53 @@ export const DashboardPage: React.FC = () => {
           )}
         </div>
 
-        {/* AI Commute Tip + Quick Shortcuts */}
+        {/* Travel Tips + Quick Actions */}
         <div className="space-y-4">
           <div className="glass-card rounded-lg p-5">
             <div className="flex items-center gap-2 text-xs font-semibold rx-accent-text">
-              <Sparkles className="h-4 w-4" /> Route Intelligence Summary
+              <Sparkles className="h-4 w-4" /> Travel Tip
             </div>
-            <p className="mt-3 text-sm text-slate-300 leading-relaxed">
+            <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
               {analytics?.ai_insights?.optimal_departure_tip ||
-                'Rider X evaluates signal density and historical corridor speeds to avoid congested shortest-distance bottlenecks.'}
+                'Choosing express corridors during morning and evening rush hours saves travel time compared to busy city roads.'}
             </p>
             <div className="mt-4 rounded-md bg-slate-950/70 p-3 text-xs text-slate-400 space-y-1.5 border border-slate-800">
               <div className="flex justify-between">
-                <span>Peak Window</span>
+                <span>Busy Hours</span>
                 <span className="font-mono text-amber-300">
                   {analytics?.ai_insights?.peak_congestion_window || '08:30-11:00'}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span>Model Family</span>
-                <span className="text-emerald-300 font-semibold">GradientBoosting</span>
-              </div>
-              <div className="flex justify-between">
-                <span>AI-Routed Trips</span>
+                <span>Fast Routes Used</span>
                 <span className="font-mono text-cyan-300">
-                  {analytics?.ai_insights?.ai_routed_share_pct ?? 0}%
+                  {analytics?.ai_insights?.ai_routed_share_pct ?? 0}% of trips
                 </span>
               </div>
             </div>
           </div>
 
           <div className="glass-card rounded-lg p-5 space-y-2.5">
-            <div className="text-sm font-bold text-white mb-2">Sections</div>
+            <div className="text-sm font-bold text-white mb-2">Quick Actions</div>
             <Link
               to="/book"
               className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-slate-600 transition-colors"
             >
-              <span>1. Select Vehicle & Compare Routes</span>
+              <span>Book a New Ride</span>
               <ArrowRight className="h-3.5 w-3.5 rx-accent-text" />
             </Link>
             <Link
               to="/rides"
               className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-slate-600 transition-colors"
             >
-              <span>2. OTP Verify, Live Track & Pay</span>
+              <span>View Active Rides &amp; Pickup PIN</span>
               <ArrowRight className="h-3.5 w-3.5 rx-accent-text" />
             </Link>
             <Link
               to="/analytics"
               className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-slate-600 transition-colors"
             >
-              <span>3. Monthly & Route Spend Charts</span>
+              <span>See Spending Summary</span>
               <ArrowRight className="h-3.5 w-3.5 rx-accent-text" />
             </Link>
           </div>

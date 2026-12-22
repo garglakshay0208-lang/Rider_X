@@ -327,6 +327,29 @@ export const RidesPage: React.FC = () => {
 
               {/* Ride Telemetry & Driver Info */}
               <div className="glass-card rounded-2xl p-5 space-y-4">
+                {selected.status !== 'cancelled' && (
+                  <div className="grid grid-cols-5 gap-1.5 text-center text-[10px] font-semibold pb-2 border-b border-slate-800/60">
+                    {[
+                      { label: 'Booked', done: true },
+                      { label: 'Driver Ready', done: Boolean(selected.driver_name) || ['accepted', 'arriving', 'in_progress', 'completed'].includes(selected.status) },
+                      { label: 'PIN Verified', done: selected.otp_verified },
+                      { label: 'On Trip', done: ['in_progress', 'completed'].includes(selected.status) },
+                      { label: 'Done', done: selected.status === 'completed' },
+                    ].map((st, i) => (
+                      <div key={st.label} className="space-y-1">
+                        <div
+                          className={`mx-auto h-1.5 rounded-full ${
+                            st.done ? 'bg-emerald-400' : 'bg-slate-700/60'
+                          }`}
+                        />
+                        <div className={st.done ? 'text-emerald-300' : 'text-slate-400'}>
+                          {i + 1}. {st.label}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
                     <img

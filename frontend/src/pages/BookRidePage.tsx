@@ -192,10 +192,10 @@ export const BookRidePage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-extrabold text-white flex items-center gap-2">
             <Sparkles className="h-6 w-6 text-cyan-400" />
-            Smart Ride Booking & AI Route Analysis
+            Book a Ride
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            Select your vehicle tier, pin locations, and let Rider X ML compare multi-route traffic & costs.
+            Follow 3 simple steps: pick a vehicle, set pickup &amp; drop-off, and choose your route.
           </p>
         </div>
         <button
@@ -204,7 +204,7 @@ export const BookRidePage: React.FC = () => {
           className="inline-flex items-center gap-2 rounded-xl bg-cyan-500/15 border border-cyan-500/40 px-4 py-2.5 text-xs font-bold text-cyan-300 hover:bg-cyan-500/25 transition"
         >
           <Zap className="h-4 w-4" />
-          {analyzing ? 'Running ML Inference...' : 'Re-Run AI Route Analysis'}
+          {analyzing ? 'Checking Routes...' : 'Refresh Routes'}
         </button>
       </div>
 
@@ -219,10 +219,10 @@ export const BookRidePage: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
           <div>
             <h2 className="text-base font-bold text-slate-200">
-              1. Choose Vehicle Category & Seating Capacity
+              1. Pick Your Vehicle
             </h2>
             <p className="text-xs text-slate-400">
-              Bike, Rickshaw, E-Rickshaw, Auto & Cars (4, 5, 6, 7, 8 Seater)
+              Choose how many seats you need
             </p>
           </div>
           <div className="inline-flex rounded-md bg-slate-950/70 p-1 border border-slate-800">
@@ -346,14 +346,14 @@ export const BookRidePage: React.FC = () => {
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
               <div className="flex items-center justify-between text-xs mb-2">
                 <span className="font-semibold text-slate-300">
-                  Departure Hour (AI Traffic Forecast)
+                  Trip Time (Traffic Estimate)
                 </span>
                 <span className="font-mono font-bold text-cyan-300">
                   {String(departureHour).padStart(2, '0')}:00{' '}
                   {(departureHour >= 8 && departureHour <= 11) ||
                   (departureHour >= 17 && departureHour <= 21)
-                    ? '• Peak Rush'
-                    : '• Off-Peak'}
+                    ? '• Busy Hours'
+                    : '• Light Traffic'}
                 </span>
               </div>
               <input
@@ -450,13 +450,11 @@ export const BookRidePage: React.FC = () => {
             <div className="glass-card rounded-lg p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold rx-accent-text flex items-center gap-1.5">
-                  <Sparkles className="h-4 w-4" /> Multi-Route Verdict
+                  <Sparkles className="h-4 w-4" /> Recommended Route
                 </span>
-                {analysis.route_analysis.model_info && (
-                  <span className="rounded bg-slate-900 px-2.5 py-0.5 text-[11px] font-mono text-emerald-300 border border-slate-700">
-                    Offline Holdout MAE: {analysis.route_analysis.model_info.duration_mae_min} min
-                  </span>
-                )}
+                <span className="rounded bg-slate-900 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300 border border-slate-700">
+                  4 Routes Ready
+                </span>
               </div>
               <p className="mt-1.5 text-sm text-slate-100 font-medium">
                 {analysis.route_analysis.ai_summary}
@@ -467,7 +465,7 @@ export const BookRidePage: React.FC = () => {
           {/* 3. Alternative Routes Comparison Grid */}
           <div className="glass-card rounded-lg p-5">
             <h2 className="text-base font-bold text-slate-200 mb-3">
-              3. Alternative Routes Comparison (4 Corridors)
+              3. Pick Your Route
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {(analysis?.route_analysis.routes || []).map((route) => {
@@ -577,7 +575,7 @@ export const BookRidePage: React.FC = () => {
           {selectedRoute && (
             <div className="glass-card rounded-lg p-5 space-y-4">
               <h2 className="text-base font-bold text-slate-200">
-                5. Confirm Booking, Schedule & Payment
+                5. Confirm &amp; Pay
               </h2>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
