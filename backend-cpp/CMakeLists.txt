@@ -57,3 +57,17 @@ target_link_libraries(riderx_server PRIVATE
     mswsock
     crypt32
 )
+
+enable_testing()
+add_executable(riderx_tests
+    tests/test_main.cpp
+)
+target_include_directories(riderx_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(riderx_tests PRIVATE
+    OpenSSL::Crypto
+    nlohmann_json::nlohmann_json
+)
+add_test(NAME RiderXCxxUnitTests COMMAND riderx_tests)
+

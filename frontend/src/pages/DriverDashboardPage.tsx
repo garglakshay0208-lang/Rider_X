@@ -245,7 +245,7 @@ export const DriverDashboardPage: React.FC = () => {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
-                    {r.status === 'requested' && (
+                    {(r.status.toUpperCase() === 'REQUESTED' || r.status.toUpperCase() === 'DRIVER_ASSIGNED') && (
                       <button
                         onClick={() => acceptRide(r.id)}
                         className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
@@ -254,7 +254,11 @@ export const DriverDashboardPage: React.FC = () => {
                       </button>
                     )}
 
-                    {(r.status === 'arriving' || r.status === 'accepted') && !r.otp_verified && (
+                    {(r.status.toUpperCase() === 'DRIVER_ASSIGNED' ||
+                      r.status.toUpperCase() === 'ACCEPTED' ||
+                      r.status === 'arriving' ||
+                      r.status === 'accepted') &&
+                      !r.otp_verified && (
                       <>
                         <div className="flex items-center gap-2">
                           <KeyRound className="h-4 w-4 text-amber-400" />
@@ -263,8 +267,8 @@ export const DriverDashboardPage: React.FC = () => {
                             onChange={(e) =>
                               setOtpInputs((prev) => ({ ...prev, [r.id]: e.target.value }))
                             }
-                            placeholder={`OTP (demo: ${r.otp_code})`}
-                            className="w-36 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white"
+                            placeholder={r.otp_code ? `OTP (demo: ${r.otp_code})` : 'Enter Passenger OTP'}
+                            className="w-40 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white"
                           />
                           <button
                             onClick={() => verifyOtpAndStart(r.id)}
@@ -282,7 +286,9 @@ export const DriverDashboardPage: React.FC = () => {
                       </>
                     )}
 
-                    {r.status === 'in_progress' && (
+                    {(r.status.toUpperCase() === 'RIDE_STARTED' ||
+                      r.status.toUpperCase() === 'OTP_VERIFIED' ||
+                      r.status === 'in_progress') && (
                       <button
                         onClick={() => completeRide(r.id)}
                         className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
@@ -300,8 +306,35 @@ export const DriverDashboardPage: React.FC = () => {
         {/* KYC Documents & Completed Summary */}
         <div className="lg:col-span-4 space-y-4">
           <div className="glass-card rounded-2xl p-5">
-            <h2 className="text-sm font-bold text-white flex items-center gap-2 mb-3">
-              <FileCheck className="h-4 w-4 text-cyan-400" /> KYC & Verification Docs
+            <h2 className="text-sm font-bold text-white flex items-center justify-between gap-2 mb-3">
+              <span className="flex items-center gap-2">
+                <FileCheck className="h-4 w-4 text-cyan-400" /> KYC & Live GPS Beacon
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  const sendCoords = async (lat: number, lng: number) => {
+                    try {
+                      await api.post('/driver/location', { lat, lng });
+                      alert(`Live GPS coordinates updated (${lat.toFixed(4)}, ${lng.toFixed(4)}).`);
+                    } catch {
+                      alert('Could not update GPS coordinates.');
+                    }
+                  };
+                  if (navigator.geolocation) {
+                    navigator.geolocation.getCurrentPosition(
+                      (pos) => sendCoords(pos.coords.latitude, pos.coords.longitude),
+                      () => sendCoords(28.625, 77.215),
+                      { timeout: 4000 }
+                    );
+                  } else {
+                    sendCoords(28.625, 77.215);
+                  }
+                }}
+                className="rounded-lg bg-cyan-500/20 border border-cyan-400/40 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/30"
+              >
+                Ping GPS Location
+              </button>
             </h2>
             {documents.length === 0 ? (
               <div className="text-xs text-slate-400">Standard fleet verification active.</div>

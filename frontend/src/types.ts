@@ -101,6 +101,8 @@ export interface RouteAnalysisResponse {
     departure_hour?: number;
     is_peak_hour: boolean;
     direct_distance_km: number;
+    routing_provider?: string;
+    is_experimental_ml_benchmark?: boolean;
     ai_summary: string;
     shortest_vs_ai?: {
       shortest_route_name: string;
@@ -166,7 +168,24 @@ export interface Ride {
   ai_reason: string;
   estimated_fare: number;
   final_fare: number;
-  status: 'upcoming' | 'requested' | 'accepted' | 'arriving' | 'in_progress' | 'completed' | 'cancelled';
+  status:
+    | 'REQUESTED'
+    | 'DRIVER_ASSIGNED'
+    | 'ACCEPTED'
+    | 'OTP_VERIFIED'
+    | 'RIDE_STARTED'
+    | 'RIDE_COMPLETED'
+    | 'PAYMENT_COMPLETED'
+    | 'CANCELLED'
+    | 'REJECTED'
+    | 'EXPIRED'
+    | 'upcoming'
+    | 'requested'
+    | 'accepted'
+    | 'arriving'
+    | 'in_progress'
+    | 'completed'
+    | 'cancelled';
   scheduled_at: string | null;
   otp_code: string;
   otp_verified: boolean;
@@ -239,4 +258,46 @@ export interface ExpenseAnalytics {
       suitability_r2: number;
     };
   };
+}
+
+export interface WalletTransaction {
+  id: number;
+  tx_type: 'credit' | 'debit' | 'refund';
+  amount: number;
+  balance_after: number;
+  description: string;
+  booking_id: number | null;
+  created_at: string;
+}
+
+export interface AppNotification {
+  id: number;
+  type: string;
+  title: string;
+  message: string;
+  booking_id: number | null;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface ComplaintItem {
+  id: number;
+  booking_id: number | null;
+  booking_code?: string | null;
+  passenger_name?: string;
+  category: string;
+  description: string;
+  status: 'open' | 'investigating' | 'resolved' | 'dismissed';
+  resolution_notes: string;
+  created_at: string;
+}
+
+export interface PassengerProfile {
+  full_name: string;
+  email: string;
+  phone: string;
+  role: UserRole;
+  default_payment_method: 'upi' | 'cash' | 'wallet';
+  home_address: string;
+  emergency_contact: string;
 }

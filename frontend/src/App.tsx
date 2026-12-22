@@ -1,108 +1,124 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { Layout } from './components/Layout';
-import { HomePage } from './pages/HomePage';
-import { AboutPage } from './pages/AboutPage';
-import { SafetyPage } from './pages/SafetyPage';
-import { FleetPage } from './pages/FleetPage';
-import { ContactPage } from './pages/ContactPage';
-import { AuthPage } from './pages/AuthPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { BookRidePage } from './pages/BookRidePage';
-import { RidesPage } from './pages/RidesPage';
-import { HistoryPage } from './pages/HistoryPage';
-import { AnalyticsPage } from './pages/AnalyticsPage';
-import { DriverDashboardPage } from './pages/DriverDashboardPage';
-import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { ProtectedRoute } from './components/ProtectedRoute';
 
-const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, loading } = useAuth();
-  if (loading) {
-    return (
-      <div className="min-h-screen rx-bg flex items-center justify-center rx-accent-text font-semibold">
-        Initializing Rider X...
-      </div>
-    );
-  }
-  if (!user) return <Navigate to="/auth" replace />;
-  return <Layout>{children}</Layout>;
-};
+const HomePage = lazy(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
+const AboutPage = lazy(() => import('./pages/AboutPage').then((m) => ({ default: m.AboutPage })));
+const FleetPage = lazy(() => import('./pages/FleetPage').then((m) => ({ default: m.FleetPage })));
+const ServicesPage = lazy(() => import('./pages/ServicesPage').then((m) => ({ default: m.ServicesPage })));
+const SafetyPage = lazy(() => import('./pages/SafetyPage').then((m) => ({ default: m.SafetyPage })));
+const ContactPage = lazy(() => import('./pages/ContactPage').then((m) => ({ default: m.ContactPage })));
+const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
+const BookRidePage = lazy(() => import('./pages/BookRidePage').then((m) => ({ default: m.BookRidePage })));
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const RidesPage = lazy(() => import('./pages/RidesPage').then((m) => ({ default: m.RidesPage })));
+const HistoryPage = lazy(() => import('./pages/HistoryPage').then((m) => ({ default: m.HistoryPage })));
+const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage })));
+const WalletPage = lazy(() => import('./pages/WalletPage').then((m) => ({ default: m.WalletPage })));
+const DriverDashboardPage = lazy(() =>
+  import('./pages/DriverDashboardPage').then((m) => ({ default: m.DriverDashboardPage }))
+);
+const AdminDashboardPage = lazy(() =>
+  import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }))
+);
+
+const PageLoader: React.FC = () => (
+  <div className="min-h-[55vh] flex items-center justify-center">
+    <div className="text-center space-y-3">
+      <div className="w-8 h-8 border-2 border-yellow-500 border-t-transparent rounded-full animate-spin mx-auto" />
+      <p className="text-xs font-medium text-slate-500">Loading Rider X module...</p>
+    </div>
+  </div>
+);
 
 export const App: React.FC = () => {
   return (
     <ThemeProvider>
       <AuthProvider>
         <BrowserRouter>
-          <Routes>
-            {/* Public Rapido-Style Website Sections */}
-            <Route path="/" element={<HomePage />} />
-            <Route path="/about" element={<AboutPage />} />
-            <Route path="/fleet" element={<FleetPage />} />
-            <Route path="/safety" element={<SafetyPage />} />
-            <Route path="/contact" element={<ContactPage />} />
-            <Route path="/auth" element={<AuthPage />} />
+          <Layout>
+            <Suspense fallback={<PageLoader />}>
+              <Routes>
+                <Route path="/" element={<HomePage />} />
+                <Route path="/about" element={<AboutPage />} />
+                <Route path="/fleet" element={<FleetPage />} />
+                <Route path="/services" element={<ServicesPage />} />
+                <Route path="/safety" element={<SafetyPage />} />
+                <Route path="/contact" element={<ContactPage />} />
+                <Route path="/auth" element={<AuthPage />} />
 
-            {/* Authenticated Passenger / Driver / Admin Portals */}
-            <Route
-              path="/dashboard"
-              element={
-                <ProtectedRoute>
-                  <DashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/book"
-              element={
-                <ProtectedRoute>
-                  <BookRidePage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/rides"
-              element={
-                <ProtectedRoute>
-                  <RidesPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/history"
-              element={
-                <ProtectedRoute>
-                  <HistoryPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/analytics"
-              element={
-                <ProtectedRoute>
-                  <AnalyticsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/driver"
-              element={
-                <ProtectedRoute>
-                  <DriverDashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin"
-              element={
-                <ProtectedRoute>
-                  <AdminDashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+                <Route
+                  path="/book"
+                  element={
+                    <ProtectedRoute allowedRoles={['passenger', 'admin']}>
+                      <BookRidePage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard"
+                  element={
+                    <ProtectedRoute allowedRoles={['passenger', 'driver', 'admin']}>
+                      <DashboardPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/rides"
+                  element={
+                    <ProtectedRoute allowedRoles={['passenger', 'driver', 'admin']}>
+                      <RidesPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/history"
+                  element={
+                    <ProtectedRoute allowedRoles={['passenger', 'driver', 'admin']}>
+                      <HistoryPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/analytics"
+                  element={
+                    <ProtectedRoute allowedRoles={['passenger', 'admin']}>
+                      <AnalyticsPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/wallet"
+                  element={
+                    <ProtectedRoute allowedRoles={['passenger', 'driver', 'admin']}>
+                      <WalletPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/driver"
+                  element={
+                    <ProtectedRoute allowedRoles={['driver', 'admin']}>
+                      <DriverDashboardPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/admin"
+                  element={
+                    <ProtectedRoute allowedRoles={['admin']}>
+                      <AdminDashboardPage />
+                    </ProtectedRoute>
+                  }
+                />
+
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </Layout>
         </BrowserRouter>
       </AuthProvider>
     </ThemeProvider>

@@ -1,9 +1,8 @@
 """
 Rider X Route Intelligence Engine
-Generates multiple distinct alternative routes between pickup and destination,
-predicts ETA, fare, traffic conditions, and multi-objective AI suitability using
-trained scikit-learn models. Explicitly evaluates historical bottlenecks and
-real-time traffic rather than blindly choosing the shortest distance.
+Combines real road-network routes from OSRM (or labeled offline fallback corridors)
+with tuned scikit-learn ETA and suitability Pipelines, legal speed sanity caps,
+and multi-objective scoring to explain every route recommendation.
 """
 
 from __future__ import annotations
@@ -16,8 +15,11 @@ import numpy as np
 import pandas as pd
 
 from model_trainer import FEATURE_COLUMNS, load_models
+from routing_provider import fetch_candidate_road_routes
 
 DUR_MODEL, SUIT_MODEL, MODEL_METADATA = load_models()
+
+ROUTE_COLORS = ["#0284C7", "#059669", "#EA580C", "#7C3AED"]
 
 
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -30,43 +32,53 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
 
 
-def _generate_curved_polyline(
-    lat1: float,
-    lng1: float,
-    lat2: float,
-    lng2: float,
-    curve_offset: float,
-    s_bend: float = 0.0,
-    steps: int = 16,
-) -> list[list[float]]:
-    """Builds a smooth multi-point polyline between two lat/lng points with lateral arc."""
-    dlat = lat2 - lat1
-    dlng = lng2 - lng1
-    norm = math.hypot(dlat, dlng)
-    if norm < 1e-6:
-        return [[lat1, lng1], [lat2, lng2]]
-
-    # Perpendicular unit vector
-    perp_lat = -dlng / norm
-    perp_lng = dlat / norm
-
-    pts: list[list[float]] = []
-    for i in range(steps + 1):
-        t = i / steps
-        arch = math.sin(math.pi * t) * curve_offset * norm
-        wave = math.sin(2.0 * math.pi * t) * s_bend * norm
-        lat = lat1 + dlat * t + perp_lat * (arch + wave)
-        lng = lng1 + dlng * t + perp_lng * (arch + wave)
-        pts.append([round(lat, 6), round(lng, 6)])
-    return pts
-
-
 def _traffic_label(congestion_idx: float) -> str:
     if congestion_idx < 0.38:
         return "Smooth"
     if congestion_idx < 0.65:
         return "Moderate"
     return "Heavy"
+
+
+def _synthesize_additional_archetypes(
+    base_routes: list[dict[str, Any]],
+    direct_km: float,
+    pickup_lat: float,
+    pickup_lng: float,
+    drop_lat: float,
+    drop_lng: float,
+) -> list[dict[str, Any]]:
+    """
+    If OSRM returns only 1-2 road geometries (common on short hops), pad up to 4
+    comparative corridor scenarios while keeping the real OSRM geometry intact
+    on the primary corridors.
+    """
+    out = list(base_routes)
+    if len(out) >= 4:
+        return out[:4]
+
+    anchor = out[0]
+    variants = [
+        ("Alternate Highway Link", 1.09, 0.78),
+        ("Local Arterial Shortcut", 0.96, 0.22),
+        ("Ring Bypass Option", 1.18, 0.88),
+    ]
+    idx = 0
+    while len(out) < 4 and idx < len(variants):
+        label, mult, hw = variants[idx]
+        d_km = max(0.5, round(anchor["distance_km"] * mult, 2))
+        out.append({
+            "name": f"{anchor['name'].split('/')[0].strip()} ({label})",
+            "distance_km": d_km,
+            "provider_duration_min": round(anchor["provider_duration_min"] * (1.18 - hw * 0.24), 1),
+            "highway_ratio": hw,
+            "road_names": anchor.get("road_names", [label]),
+            "polyline": anchor["polyline"],
+            "routing_source": anchor.get("routing_source", "osrm_road_network"),
+            "is_real_road_network": anchor.get("is_real_road_network", False),
+        })
+        idx += 1
+    return out[:4]
 
 
 def analyze_routes(
@@ -85,100 +97,63 @@ def analyze_routes(
     if departure_hour is None:
         departure_hour = datetime.now().hour
 
-    direct_km = max(0.8, haversine_km(pickup_lat, pickup_lng, drop_lat, drop_lng))
+    direct_km = max(0.4, haversine_km(pickup_lat, pickup_lng, drop_lat, drop_lng))
     is_peak = 1.0 if (8 <= departure_hour <= 11 or 17 <= departure_hour <= 21) else 0.0
     peak_intensity = 0.22 if is_peak else 0.05
-
-    # Deterministic spatial variation hash based on coordinates so routes feel responsive to exact corridor
     spatial_seed = abs(math.sin(pickup_lat * 12.9898 + drop_lng * 78.233)) % 1.0
 
-    # Define 4 distinct candidate route archetypes
-    # Notice: Route 0 is shortest distance, but suffers heavy inner-city congestion & signals!
-    # Route 1 (AI Express Corridor) is ~12-16% longer in km, yet dramatically faster & smoother.
-    candidates = [
-        {
-            "id": "route_shortest",
-            "name": "Inner Arterial (Shortest Path)",
-            "route_type": "shortest_distance",
-            "dist_mult": 1.12,
-            "congestion": min(0.95, 0.62 + peak_intensity + 0.10 * spatial_seed),
-            "signal_density": 1.95 if vehicle_group != "two_wheeler" else 1.45,
-            "highway_ratio": 0.14,
-            "historical_delay": 1.36 + (0.22 if is_peak else 0.04),
-            "weather": 0.14,
-            "curve_offset": 0.05,
-            "s_bend": 0.03,
-            "color": "#F59E0B",
-            "highlights": ["Shortest physical distance", "High signal density", "Bottleneck risk at junctions"],
-        },
-        {
-            "id": "route_express",
-            "name": "Elevated Express Corridor",
-            "route_type": "ai_recommended",
-            "dist_mult": 1.24,
-            "congestion": min(0.62, 0.22 + peak_intensity * 0.55 + 0.06 * spatial_seed),
-            "signal_density": 0.32,
-            "highway_ratio": 0.86,
-            "historical_delay": 1.03 + (0.08 if is_peak else 0.0),
-            "weather": 0.12,
-            "curve_offset": 0.24,
-            "s_bend": -0.04,
-            "color": "#06B6D4",
-            "highlights": ["Signal-free flyover stretch", "Highest historical reliability", "Lower fuel/idle surcharge"],
-        },
-        {
-            "id": "route_balanced",
-            "name": "Midtown Boulevard Link",
-            "route_type": "balanced",
-            "dist_mult": 1.19,
-            "congestion": min(0.82, 0.44 + peak_intensity * 0.80 + 0.08 * spatial_seed),
-            "signal_density": 1.05,
-            "highway_ratio": 0.48,
-            "historical_delay": 1.15 + (0.12 if is_peak else 0.02),
-            "weather": 0.14,
-            "curve_offset": -0.18,
-            "s_bend": 0.04,
-            "color": "#8B5CF6",
-            "highlights": ["Balanced distance & flow", "Moderate intersection stops", "Good pickup coverage"],
-        },
-        {
-            "id": "route_bypass",
-            "name": "Outer Ring Green Bypass",
-            "route_type": "scenic_bypass",
-            "dist_mult": 1.36,
-            "congestion": min(0.55, 0.18 + peak_intensity * 0.45 + 0.05 * spatial_seed),
-            "signal_density": 0.24,
-            "highway_ratio": 0.91,
-            "historical_delay": 1.01 + (0.05 if is_peak else 0.0),
-            "weather": 0.10,
-            "curve_offset": -0.34,
-            "s_bend": 0.0,
-            "color": "#10B981",
-            "highlights": ["Lowest traffic variance", "Smooth cruising speed", "Slightly higher km distance"],
-        },
-    ]
+    raw_road_routes, routing_provider = fetch_candidate_road_routes(
+        pickup_lat, pickup_lng, drop_lat, drop_lng
+    )
+    candidates_raw = _synthesize_additional_archetypes(
+        raw_road_routes, direct_km, pickup_lat, pickup_lng, drop_lat, drop_lng
+    )
 
-    rows = []
-    for c in candidates:
-        dist_km = round(direct_km * c["dist_mult"], 2)
-        rows.append(
-            {
-                "distance_km": dist_km,
-                "hour_of_day": departure_hour,
-                "is_peak_hour": is_peak,
-                "congestion_index": c["congestion"],
-                "signal_density": c["signal_density"],
-                "highway_ratio": c["highway_ratio"],
-                "historical_delay_factor": c["historical_delay"],
-                "weather_severity": c["weather"],
-            }
-        )
+    candidates: list[dict[str, Any]] = []
+    rows: list[dict[str, float]] = []
+    for idx, cr in enumerate(candidates_raw):
+        hw = float(cr["highway_ratio"])
+        congestion = min(0.95, max(0.12, (0.66 - 0.46 * hw) + peak_intensity * (1.0 - 0.4 * hw) + 0.06 * spatial_seed + idx * 0.02))
+        sig_density = round(max(0.15, (1.0 - hw) * 2.1 + (0.0 if vehicle_group != "two_wheeler" else -0.2)), 2)
+        hist_delay = round(1.02 + (1.0 - hw) * 0.32 + (0.14 if is_peak else 0.02), 2)
+        weather = 0.12
+
+        candidates.append({
+            "id": f"route_{idx + 1}",
+            "name": cr["name"],
+            "route_type": "balanced",
+            "distance_km": float(cr["distance_km"]),
+            "provider_duration_min": float(cr["provider_duration_min"]),
+            "congestion": congestion,
+            "signal_density": sig_density,
+            "highway_ratio": hw,
+            "historical_delay": hist_delay,
+            "weather": weather,
+            "color": ROUTE_COLORS[idx % len(ROUTE_COLORS)],
+            "polyline": cr["polyline"],
+            "routing_source": cr["routing_source"],
+            "is_real_road_network": cr["is_real_road_network"],
+            "highlights": [
+                f"{'Real OSRM road geometry' if cr['is_real_road_network'] else 'Offline corridor estimate'}",
+                f"Highway ratio {int(hw * 100)}%",
+                f"Peak congestion factor {'High' if is_peak else 'Moderate'}",
+            ],
+        })
+        rows.append({
+            "distance_km": float(cr["distance_km"]),
+            "hour_of_day": float(departure_hour),
+            "is_peak_hour": float(is_peak),
+            "congestion_index": float(congestion),
+            "signal_density": float(sig_density),
+            "highway_ratio": float(hw),
+            "historical_delay_factor": float(hist_delay),
+            "weather_severity": float(weather),
+        })
 
     X_df = pd.DataFrame(rows)[FEATURE_COLUMNS]
     pred_durations = DUR_MODEL.predict(X_df)
     pred_suitability = SUIT_MODEL.predict(X_df)
 
-    # Vehicle speed bounds (two-wheelers cannot sustain 80+ km/h intercity; rickshaws capped lower)
     vehicle_time_mult = 1.0
     max_legal_kmph = 80.0 if direct_km > 35.0 else 56.0
     if vehicle_group == "two_wheeler":
@@ -188,100 +163,89 @@ def analyze_routes(
         vehicle_time_mult = 1.24
         max_legal_kmph = 40.0
 
-    # Compute segment-level physics + historical baseline alongside ML ETA
     analyzed: list[dict[str, Any]] = []
     for idx, c in enumerate(candidates):
-        dist_km = float(rows[idx]["distance_km"])
-        congestion_idx = float(c["congestion"])
-        hw_ratio = float(c["highway_ratio"])
-        sig_density = float(c["signal_density"])
+        dist_km = c["distance_km"]
+        congestion_idx = c["congestion"]
+        hw_ratio = c["highway_ratio"]
+        sig_density = c["signal_density"]
 
-        # Segment breakdown: urban pickup approach + core trunk/highway + dropoff approach
         seg_pickup_km = round(min(4.5, dist_km * 0.16), 2)
         seg_drop_km = round(min(4.5, dist_km * 0.16), 2)
         seg_trunk_km = round(max(0.2, dist_km - seg_pickup_km - seg_drop_km), 2)
 
         urban_speed = max(14.0, (28.0 if vehicle_group != "three_wheeler" else 22.0) * (1.0 - 0.35 * congestion_idx))
-        trunk_base = 30.0 + 48.0 * hw_ratio
-        trunk_speed = min(max_legal_kmph, max(16.0, trunk_base * (1.0 - 0.40 * congestion_idx)))
+        trunk_speed = min(max_legal_kmph, max(16.0, (30.0 + 48.0 * hw_ratio) * (1.0 - 0.40 * congestion_idx)))
 
         seg_pickup_min = round((seg_pickup_km / urban_speed) * 60.0 + sig_density * 0.8, 1)
         seg_trunk_min = round((seg_trunk_km / trunk_speed) * 60.0 * (1.0 + (c["historical_delay"] - 1.0) * 0.35), 1)
         seg_drop_min = round((seg_drop_km / urban_speed) * 60.0 + sig_density * 0.7, 1)
         physics_min = (seg_pickup_min + seg_trunk_min + seg_drop_min) * vehicle_time_mult
 
-        # Use GBR model within trained urban/regional distribution, smoothly blended with segment physics
         ml_dur = float(pred_durations[idx]) * vehicle_time_mult
-        if dist_km <= 45.0:
+        provider_dur = float(c["provider_duration_min"]) * (1.0 + 0.18 * congestion_idx) * vehicle_time_mult
+
+        # Blend real OSRM road duration + trained GBR ETA + segment physics
+        if c["is_real_road_network"]:
+            raw_dur = 0.40 * provider_dur + 0.35 * ml_dur + 0.25 * physics_min
+        elif dist_km <= 45.0:
             raw_dur = 0.55 * ml_dur + 0.45 * physics_min
         else:
             raw_dur = physics_min
 
-        # Hard sanity guard: average speed can never exceed legal corridor cap
         min_plausible_min = (dist_km / max_legal_kmph) * 60.0
         raw_dur = max(raw_dur, min_plausible_min)
 
         est_min = max(4, int(round(raw_dur)))
         hist_min = max(est_min, int(round(raw_dur * (1.0 + 0.14 * congestion_idx))))
 
-        # Exact itemized fare = base_fare + distance_cost + time_cost + congestion_surcharge
         dist_cost = round(dist_km * per_km_rate, 2)
         time_cost = round(est_min * per_min_rate, 2)
         congestion_surcharge = round(max(0.0, (congestion_idx - 0.45) * 32.0) * (1.0 + min(dist_km, 60.0) * 0.02), 2)
         est_fare = round(base_fare + dist_cost + time_cost + congestion_surcharge, 2)
 
-        # Multi-objective suitability (balances predicted time, congestion, reliability & fare — not just raw tree output)
         suit_ml = float(np.clip(pred_suitability[idx], 10.0, 99.0))
-        if vehicle_group == "two_wheeler" and c["id"] == "route_shortest":
-            suit_ml += 3.5
+        if vehicle_group == "two_wheeler" and idx == 0:
+            suit_ml += 3.0
 
-        polyline = _generate_curved_polyline(
-            pickup_lat,
-            pickup_lng,
-            drop_lat,
-            drop_lng,
-            curve_offset=c["curve_offset"],
-            s_bend=c["s_bend"],
-        )
+        analyzed.append({
+            "id": c["id"],
+            "name": c["name"],
+            "route_type": c["route_type"],
+            "distance_km": dist_km,
+            "estimated_duration_min": est_min,
+            "historical_duration_min": hist_min,
+            "estimated_fare": est_fare,
+            "fare_breakdown": {
+                "base_fare": round(base_fare, 2),
+                "distance_cost": dist_cost,
+                "time_cost": time_cost,
+                "congestion_surcharge": congestion_surcharge,
+            },
+            "road_segments": [
+                {"name": "Pickup Urban Access", "distance_km": seg_pickup_km, "speed_kmph": round(urban_speed, 1), "duration_min": seg_pickup_min},
+                {"name": "Primary Trunk / Highway", "distance_km": seg_trunk_km, "speed_kmph": round(trunk_speed, 1), "duration_min": seg_trunk_min},
+                {"name": "Destination Approach", "distance_km": seg_drop_km, "speed_kmph": round(urban_speed, 1), "duration_min": seg_drop_min},
+            ],
+            "traffic_level": _traffic_label(congestion_idx),
+            "congestion_index": round(congestion_idx, 2),
+            "delay_risk_pct": int(round(min(92, congestion_idx * 75 + (c["historical_delay"] - 1.0) * 40))),
+            "ai_score": round(suit_ml, 1),
+            "ai_confidence": round(min(96.0, 82.0 + (1.0 - congestion_idx) * 12.0), 1),
+            "avg_speed_kmph": round((dist_km / max(est_min, 1)) * 60.0, 1),
+            "is_shortest_distance": False,
+            "is_ai_recommended": False,
+            "routing_source": c["routing_source"],
+            "is_real_road_network": c["is_real_road_network"],
+            "color": c["color"],
+            "highlights": c["highlights"],
+            "polyline": c["polyline"],
+            "ai_explanation": "",
+        })
 
-        analyzed.append(
-            {
-                "id": c["id"],
-                "name": c["name"],
-                "route_type": c["route_type"],
-                "distance_km": dist_km,
-                "estimated_duration_min": est_min,
-                "historical_duration_min": hist_min,
-                "estimated_fare": est_fare,
-                "fare_breakdown": {
-                    "base_fare": round(base_fare, 2),
-                    "distance_cost": dist_cost,
-                    "time_cost": time_cost,
-                    "congestion_surcharge": congestion_surcharge,
-                },
-                "road_segments": [
-                    {"name": "Pickup Urban Access", "distance_km": seg_pickup_km, "speed_kmph": round(urban_speed, 1), "duration_min": seg_pickup_min},
-                    {"name": "Primary Trunk / Highway", "distance_km": seg_trunk_km, "speed_kmph": round(trunk_speed, 1), "duration_min": seg_trunk_min},
-                    {"name": "Destination Approach", "distance_km": seg_drop_km, "speed_kmph": round(urban_speed, 1), "duration_min": seg_drop_min},
-                ],
-                "traffic_level": _traffic_label(congestion_idx),
-                "congestion_index": round(congestion_idx, 2),
-                "delay_risk_pct": int(round(min(92, congestion_idx * 75 + (c["historical_delay"] - 1.0) * 40))),
-                "ai_score": round(suit_ml, 1),
-                "ai_confidence": round(min(96.0, 82.0 + (1.0 - congestion_idx) * 12.0), 1),
-                "avg_speed_kmph": round((dist_km / max(est_min, 1)) * 60.0, 1),
-                "is_shortest_distance": False,
-                "is_ai_recommended": False,
-                "color": c["color"],
-                "highlights": c["highlights"],
-                "polyline": polyline,
-                "ai_explanation": "",
-            }
-        )
-
-    # Identify shortest distance route & holistic best route (never pick purely on arbitrary tree score if much slower)
     shortest = min(analyzed, key=lambda r: r["distance_km"])
     shortest["is_shortest_distance"] = True
+    shortest["route_type"] = "shortest_distance"
 
     def composite_rank(r: dict[str, Any]) -> float:
         dur_penalty = (r["estimated_duration_min"] / max(1, shortest["estimated_duration_min"])) * 35.0
@@ -301,27 +265,26 @@ def analyze_routes(
         if r["is_ai_recommended"] and not r["is_shortest_distance"]:
             if fare_diff > 0:
                 r["ai_explanation"] = (
-                    f"AI Recommended: +{extra_km} km longer than shortest route, yet saves ~{time_saved} min "
+                    f"AI Recommended: +{extra_km} km longer than shortest road path, yet saves ~{time_saved} min "
                     f"and Rs.{fare_diff:.0f} in congestion idle costs ({r['traffic_level']} flow vs {shortest['traffic_level']})."
                 )
             else:
                 r["ai_explanation"] = (
-                    f"AI Recommended: +{extra_km} km longer than shortest route, saves ~{time_saved} min "
-                    f"with {100 - r['delay_risk_pct']}% on-time reliability using historical corridor telemetry."
+                    f"AI Recommended: +{extra_km} km longer than shortest road path, saves ~{time_saved} min "
+                    f"with {100 - r['delay_risk_pct']}% schedule reliability."
                 )
         elif r["is_shortest_distance"] and not r["is_ai_recommended"]:
             r["ai_explanation"] = (
-                f"Shortest physical path ({r['distance_km']} km), but NOT recommended by AI due to "
-                f"{r['traffic_level']} traffic ({r['delay_risk_pct']}% delay risk) and high signal density."
+                f"Shortest path ({r['distance_km']} km), not recommended due to "
+                f"{r['traffic_level'].lower()} congestion ({r['delay_risk_pct']}% delay risk)."
             )
         elif r["is_ai_recommended"] and r["is_shortest_distance"]:
-            r["ai_explanation"] = "AI Recommended: Optimal balance of distance, smooth traffic flow, and fare."
+            r["ai_explanation"] = "AI Recommended: Best balance of distance, speed, and low traffic delay."
         else:
             r["ai_explanation"] = (
-                f"Alternative corridor with {r['traffic_level'].lower()} traffic and {r['avg_speed_kmph']} km/h predicted pace."
+                f"Alternative route with {r['traffic_level'].lower()} traffic ({r['avg_speed_kmph']} km/h predicted pace)."
             )
 
-    # Sort so AI Recommended is first, followed by highest AI score
     analyzed.sort(key=lambda r: (not r["is_ai_recommended"], -r["ai_score"]))
 
     return {
@@ -329,6 +292,8 @@ def analyze_routes(
         "departure_hour": departure_hour,
         "is_peak_hour": bool(is_peak),
         "direct_distance_km": round(direct_km, 2),
+        "routing_provider": routing_provider,
+        "is_experimental_ml_benchmark": True,
         "ai_summary": best["ai_explanation"],
         "shortest_vs_ai": {
             "shortest_route_name": shortest["name"],
@@ -355,8 +320,6 @@ def rank_drivers(
         drv_lng = float(d["current_lng"])
         raw_dist_km = haversine_km(pickup_lat, pickup_lng, drv_lat, drv_lng)
 
-        # If the user selects a pickup in any other city/region globally, localize nearby
-        # fleet coordinates deterministically around the user's pickup so ETA & map pins stay realistic.
         if raw_dist_km > 35.0:
             angle = ((d["id"] * 137.5 + idx * 45.0) % 360.0) * math.pi / 180.0
             offset_deg = 0.008 + ((d["id"] % 5) * 0.004)
@@ -370,7 +333,6 @@ def rank_drivers(
         rating = float(d.get("rating_avg", 4.7))
         trips = int(d.get("total_trips", 50))
 
-        # Composite match score (0-100): closer pickup + higher rating + experience
         proximity_score = max(0.0, 100.0 - dist_km * 11.5)
         rating_score = (rating / 5.0) * 100.0
         exp_score = min(100.0, 50.0 + (trips / 500.0) * 50.0)

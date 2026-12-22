@@ -1777,5 +1777,155 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     return json(201, { ticket });
   }
 
+  // ---- Rider X 2.0 Parity Endpoints (Wallet, Profile, Notifications, Complaints, Driver GPS, Admin CRUD) ----
+  if (method === 'POST' && path === '/auth/refresh') {
+    const token = signJwt({ sub: currentUser.id, email: currentUser.email, role: currentUser.role });
+    return json(200, { token, refresh_token: `rt_${token.slice(-16)}` });
+  }
+  if (method === 'POST' && path === '/auth/logout') {
+    return json(200, { message: 'Signed out cleanly.' });
+  }
+
+  if (method === 'GET' && path === '/passenger/profile') {
+    return json(200, {
+      profile: {
+        full_name: currentUser.full_name,
+        email: currentUser.email,
+        phone: currentUser.phone,
+        role: currentUser.role,
+        default_payment_method: 'upi',
+        home_address: '',
+        emergency_contact: '',
+      },
+    });
+  }
+  if (method === 'PUT' && path === '/passenger/profile') {
+    const body = await readJsonBody(req);
+    if (body.full_name && String(body.full_name).trim()) {
+      currentUser.full_name = String(body.full_name).trim();
+      await saveDb(db);
+    }
+    return json(200, { updated: true });
+  }
+
+  if (method === 'GET' && path === '/passenger/wallet') {
+    return json(200, {
+      balance: currentUser.wallet_balance,
+      currency: 'INR',
+      transactions: [],
+    });
+  }
+  if (method === 'POST' && path === '/passenger/wallet/topup') {
+    const body = await readJsonBody(req);
+    const amt = Number(body.amount || 0);
+    if (!Number.isFinite(amt) || amt <= 0 || amt > 50000) {
+      return json(400, { error: 'Top-up amount must be between INR 1 and INR 50,000.' });
+    }
+    currentUser.wallet_balance = Math.round((currentUser.wallet_balance + amt) * 100) / 100;
+    await saveDb(db);
+    return json(200, { balance: currentUser.wallet_balance });
+  }
+
+  if (method === 'GET' && path === '/passenger/notifications') {
+    const userRides = db.rides.filter((r) => r.passenger_id === currentUser.id).slice(0, 6);
+    const notifications = userRides.map((r, i) => ({
+      id: r.id * 10 + i,
+      type: r.status.toUpperCase(),
+      title: `Booking ${r.booking_code}`,
+      message: `${r.pickup_name} -> ${r.drop_name} (${r.status.replace('_', ' ')})`,
+      booking_id: r.id,
+      is_read: true,
+      created_at: r.created_at,
+    }));
+    return json(200, { notifications });
+  }
+  if (method === 'POST' && path === '/passenger/notifications/read') {
+    return json(200, { ok: true });
+  }
+
+  if (method === 'GET' && path === '/passenger/complaints') {
+    const complaints = db.tickets
+      .filter((t) => t.user_id === currentUser.id)
+      .map((t) => ({
+        id: t.id,
+        booking_id: null,
+        category: t.category,
+        description: t.message,
+        status: t.status || 'open',
+        resolution_notes: '',
+        created_at: t.created_at,
+      }));
+    return json(200, { complaints });
+  }
+  if (method === 'POST' && path === '/passenger/complaints') {
+    const body = await readJsonBody(req);
+    const desc = String(body.description || '').trim();
+    if (desc.length < 10) return json(400, { error: 'Complaint description too short.' });
+    const ticket: StoredSupportTicket = {
+      id: db.next_ids.ticket++,
+      user_id: currentUser.id,
+      name: currentUser.full_name,
+      email: currentUser.email,
+      category: String(body.category || 'general'),
+      subject: `Complaint (${String(body.category || 'general')})`,
+      message: desc,
+      status: 'open',
+      created_at: new Date().toISOString(),
+    };
+    db.tickets.unshift(ticket);
+    await saveDb(db);
+    return json(201, { complaint_id: ticket.id });
+  }
+
+  if (method === 'POST' && path === '/driver/location') {
+    if (currentUser.role !== 'driver' && currentUser.role !== 'admin') {
+      return json(403, { error: 'Driver access required.' });
+    }
+    const body = await readJsonBody(req);
+    const drv = db.drivers.find((d) => d.user_id === currentUser.id);
+    if (drv && typeof body.lat === 'number' && typeof body.lng === 'number') {
+      drv.current_lat = body.lat;
+      drv.current_lng = body.lng;
+      await saveDb(db);
+    }
+    return json(200, { updated: true, source_type: 'gps' });
+  }
+
+  if (method === 'GET' && path === '/admin/complaints') {
+    if (currentUser.role !== 'admin') return json(403, { error: 'Admin access required.' });
+    const complaints = db.tickets.map((t) => ({
+      id: t.id,
+      booking_code: null,
+      passenger_name: t.name,
+      category: t.category,
+      description: t.message,
+      status: t.status || 'open',
+      resolution_notes: '',
+      created_at: t.created_at,
+    }));
+    return json(200, { complaints });
+  }
+  const adminCompMatch = path.match(/^\/admin\/complaints\/(\d+)\/resolve$/);
+  if (method === 'POST' && adminCompMatch) {
+    if (currentUser.role !== 'admin') return json(403, { error: 'Admin access required.' });
+    const t = db.tickets.find((x) => x.id === Number(adminCompMatch[1]));
+    if (!t) return json(404, { error: 'Ticket not found.' });
+    t.status = 'resolved';
+    await saveDb(db);
+    return json(200, { updated: true });
+  }
+  const adminVehMatch = path.match(/^\/admin\/vehicles\/(\d+)$/);
+  if (method === 'PUT' && adminVehMatch) {
+    if (currentUser.role !== 'admin') return json(403, { error: 'Admin access required.' });
+    const veh = db.vehicles.find((v) => v.id === Number(adminVehMatch[1]));
+    if (!veh) return json(404, { error: 'Vehicle not found.' });
+    const body = await readJsonBody(req);
+    if (typeof body.base_fare === 'number') veh.base_fare = body.base_fare;
+    if (typeof body.per_km_rate === 'number') veh.per_km_rate = body.per_km_rate;
+    if (typeof body.per_min_rate === 'number') veh.per_min_rate = body.per_min_rate;
+    await saveDb(db);
+    return json(200, { updated: true, vehicle: veh });
+  }
+
   return json(404, { error: `Unknown endpoint: ${method} ${path}` });
 };

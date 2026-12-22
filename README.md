@@ -1,457 +1,103 @@
-# 🚖 Rider X
-### AI-Powered Smart Ride Booking & Route Intelligence Platform
+# Rider X 2.0 — AI-Powered Smart Mobility Platform
 
-Rider X is a full-stack intelligent ride-booking platform that combines **C++20, React, Python, Machine Learning, and PostgreSQL** to create a smarter transportation experience.
+Rider X 2.0 is a full-stack smart mobility and route intelligence platform combining a high-concurrency **C++20 / Crow** backend, **PostgreSQL 18** normalized ACID ledger, **Python / FastAPI / scikit-learn** ML route engine backed by **OSRM road geometries**, and a responsive **React 18 + TypeScript + Tailwind + Leaflet** client.
 
-Unlike conventional ride-booking systems that primarily prioritize the shortest route, Rider X introduces AI-powered route intelligence to compare multiple travel corridors based on estimated travel time, congestion, delay risk, and fare.
-
-The platform supports passengers, drivers, and administrators through a unified system featuring intelligent driver matching, flexible ride booking, route analysis, payment management, and vehicle tracking.
-
-> **Project:** Full-Stack Development + Artificial Intelligence + Machine Learning  
-> **Backend:** C++20 + Crow  
-> **Frontend:** React 18 + TypeScript + Vite  
-> **AI Engine:** Python + FastAPI + scikit-learn  
-> **Database:** PostgreSQL 18  
-> **Development Platform:** Windows 10/11
+Live Frontend Showcase (Netlify): [https://riderx-smart-mobility.netlify.app](https://riderx-smart-mobility.netlify.app)
 
 ---
 
-## ✨ Key Features
+## 1. System Architecture Diagram
 
-### 🚕 Smart Ride Booking
-- Passenger, Driver, and Admin authentication.
-- Immediate and scheduled ride booking.
-- Nine vehicle categories, from bikes to 8-seater cars.
-- Flexible pickup and destination selection.
-- Fare and travel-time estimation.
-
-### 🗺️ AI-Powered Route Intelligence
-- Interactive maps using Leaflet.
-- Comparison of four route corridors:
-  - Inner Arterial
-  - Elevated Express Corridor
-  - Midtown Boulevard Link
-  - Outer Ring Green Bypass
-- ML-based ETA prediction.
-- Congestion and delay-risk evaluation.
-- Multi-factor route suitability analysis.
-- Estimated fare comparison.
-
-### 🤖 Intelligent Driver Matching
-- Haversine-based geographical distance calculation.
-- Available and verified driver selection.
-- Pickup ETA estimation.
-- Driver rating and trip-history consideration.
-
-### 📍 Complete Ride Management
-- Driver acceptance and rejection.
-- Four-digit OTP verification before ride commencement.
-- Vehicle tracking along the selected route.
-- Ride cancellation and eligible wallet refunds.
-- Completed and upcoming ride management.
-
-### 💳 Payments and Analytics
-- UPI and Cash payment options.
-- Wallet management.
-- Pre-ride and post-ride payment options.
-- Driver ratings and reviews.
-- Monthly expense analytics.
-- Route-wise spending breakdown.
-- CSV export and savings reports.
-
-### 🧑‍💼 Driver and Admin Dashboards
-
-**Driver Console**
-- Online/offline availability.
-- Incoming ride requests.
-- Accept or reject bookings.
-- OTP-based ride verification.
-
-**Admin Command Center**
-- Driver KYC approval and rejection.
-- User management and suspension.
-- Booking monitoring.
-- Revenue and transaction records.
+```mermaid
+flowchart LR
+    U["Web / Mobile Client\n(React 18 + TypeScript + Leaflet)"]
+    U -->|HTTPS REST /api/*| GW["C++20 Crow API Server (:8085)\nArgon2id + HS256 JWT + Rate Limiter"]
+    U <-->|WebSocket /ws/tracking| GW
+    GW -->|libpqxx Pool\nFOR UPDATE SKIP LOCKED| PG[("PostgreSQL 18\n20 Normalized Tables")]
+    GW -->|libcurl HTTP| ML["Python FastAPI ML Engine (:8011)\nGridSearchCV GradientBoosting Pipelines"]
+    ML -->|Road Network Directions| OSRM["OSRM Routing API\n(+ Offline Corridor Fallback)"]
+```
 
 ---
 
-## 🛠️ Technology Stack
+## 2. Core Engineering Capabilities
 
-| Component | Technology |
-|---|---|
-| Frontend | React 18 |
-| Build Tool | Vite |
-| Language | TypeScript |
-| Styling | Tailwind CSS |
-| Routing | React Router |
-| API Communication | Axios |
-| Map Integration | Leaflet |
-| Backend | C++20 |
-| Web Framework | Crow |
-| Cryptography | OpenSSL |
-| JWT Signing | HMAC-SHA256 |
-| Database Connector | libpqxx |
-| HTTP Client | libcurl |
-| AI Backend | Python |
-| AI Framework | FastAPI |
-| Machine Learning | scikit-learn |
-| ML Algorithm | GradientBoostingRegressor |
-| Database | PostgreSQL 18 |
+- **Modular C++20 Backend (`backend-cpp/src/`)**:
+  - Clean separation across `config/`, `security/`, `db/`, `middleware/`, `validators/`, `services/`, `repositories/`, and `controllers/`.
+  - **Argon2id** password hashing via OpenSSL 4.x `EVP_KDF` with constant-time verification and legacy auto-upgrade on login.
+  - **Concurrent Dispatch Safety**: `SELECT ... FOR UPDATE SKIP LOCKED` prevents two passengers from booking the same driver simultaneously.
+  - **Strict Booking Lifecycle**: `REQUESTED -> DRIVER_ASSIGNED -> ACCEPTED -> OTP_VERIFIED -> RIDE_STARTED -> RIDE_COMPLETED -> PAYMENT_COMPLETED` (plus `CANCELLED`, `REJECTED`, `EXPIRED`).
+  - **OTP & Payment Hardening**: Backend CSPRNG OTP generation, hashed storage (`otp_hash`), 15-minute expiry, 5-attempt cap, rate limiting, `Idempotency-Key` payment deduplication, and HMAC-SHA256 webhook verification.
+- **Honest AI Route Intelligence (`ai-service/`)**:
+  - Fetches real road-network polylines and distances via OSRM (`routing_provider.py`), falling back cleanly to labeled offline geometric approximations only when external network routing is disabled or unreachable.
+  - Evaluates 4 route alternatives using tuned `StandardScaler -> GradientBoostingRegressor` Pipelines (`GridSearchCV`, 80/20 holdout split) calibrated against synthetic NCR/NH-44 speed-flow telemetry (explicitly labeled experimental).
+  - Never defaults blindly to shortest distance—explains ETA, congestion density, delay risk, and itemized fare breakdown.
+- **Frontend Portal Suite (`frontend/src/`)**:
+  - Role-based `ProtectedRoute` guards (`passenger`, `driver`, `admin`) with lazy-loaded code-splitting, JWT auto-refresh interceptor, interactive multi-route Leaflet maps, WebSocket live tracking consumer (distinguishing real GPS from Demo simulation), Wallet & Complaints Hub, Driver GPS & KYC portal, and Admin Vehicle Pricing & Dispute resolution panels.
 
 ---
 
-## 🏗️ System Architecture
-
-Rider X follows a modular, multi-service architecture.
+## 3. Repository Layout
 
 ```text
-                 RIDER X PLATFORM
-                        |
-                React Frontend
-             (React + TypeScript)
-                        |
-                   REST APIs
-                        |
-                 C++20 Backend
-                (Crow Framework)
-                        |
-             +----------+----------+
-             |                     |
-       PostgreSQL             Python AI Engine
-        Database                 (FastAPI)
-                                   |
-                            Machine Learning
-                                   |
-                        +----------+----------+
-                        |                     |
-                    ETA Model           Route Model
-                        |                     |
-                        +----------+----------+
-                                   |
-                             AI Predictions
-                                   |
-                            C++ Backend
-                                   |
-                            React Frontend
-```
-
-### Service Configuration
-
-| Service | Default Port |
-|---|---:|
-| React Frontend | 5175 |
-| C++ Crow Backend | 8085 |
-| Python AI Engine | 8011 |
-| PostgreSQL | 5432 |
-
----
-
-## 🤖 AI and Machine Learning
-
-Rider X includes a dedicated Python-based intelligence engine.
-
-**1. ETA Prediction**
-
-Uses `GradientBoostingRegressor` to estimate journey duration using available travel-related features.
-
-**2. Route Suitability Analysis**
-
-Evaluates alternative routes based on:
-
-- Estimated travel duration.
-- Congestion.
-- Delay risk.
-- Estimated fare.
-
-**3. Driver Matching**
-
-Uses geographical distance, pickup ETA, availability, ratings, and trip history to rank suitable drivers.
-
-**4. AI-Based Recommendations**
-
-Provides route comparisons and estimated travel or fare savings.
-
-*Note: Prediction quality depends on training data and available inputs. Live traffic intelligence requires an external traffic-data integration.*
-
----
-
-## 👥 User Roles
-
-| Passenger | Driver | Administrator |
-|---|---|---|
-| Book rides | Manage availability | Manage users |
-| Select routes | Accept/reject requests | Verify KYC |
-| Track vehicles | Manage assigned rides | Monitor bookings |
-| Make payments | Verify OTP | Monitor revenue |
-| Rate drivers | Complete trips | Manage operations |
-
----
-
-## 🔄 Ride Booking Workflow
-
-```text
-Passenger Login
-      |
-      v
-Select Pickup & Destination
-      |
-      v
-AI Route Analysis
-      |
-      v
-Vehicle Selection
-      |
-      v
-Fare & ETA Estimation
-      |
-      v
-AI Driver Matching
-      |
-      v
-Driver Accepts Booking
-      |
-      v
-OTP Verification
-      |
-      v
-Ride Starts
-      |
-      v
-Vehicle Tracking
-      |
-      v
-Ride Completion
-      |
-      v
-Payment & Rating
+Hunt_ride/
+├── backend-cpp/          # C++20 modular Crow backend + CTest unit tests + Dockerfile
+├── ai-service/           # Python FastAPI + OSRM routing + scikit-learn Pipelines + pytest
+├── database/migrations/  # Normalized PostgreSQL 18 schema & seed SQL (001..004)
+├── frontend/             # React 18 + Vite + Tailwind + Leaflet + Vitest
+├── netlify/functions/    # Serverless API mirror for static Netlify showcase deployment
+├── scripts/              # PostgreSQL migration runner (setup_db.ps1) & service launchers
+├── tests/                # Live E2E integration tests across C++ <-> PostgreSQL <-> FastAPI
+├── docs/API.md           # Full REST & WebSocket API specification
+├── docker-compose.yml    # Full multi-container orchestration stack
+├── PROJECT_AUDIT.md      # Initial full-stack security & architecture audit
+└── IMPLEMENTATION_PLAN.md
 ```
 
 ---
 
-## 📁 Project Structure
+## 4. Quick Start
 
-```text
-Rider_X/
-│
-├── frontend/
-│   └── src/
-│       ├── components/
-│       ├── pages/
-│       ├── layouts/
-│       ├── services/
-│       ├── hooks/
-│       ├── context/
-│       ├── types/
-│       └── App.tsx
-│
-├── backend-cpp/
-│   ├── src/
-│   │   └── main.cpp
-│   ├── include/
-│   ├── third_party/
-│   └── CMakeLists.txt
-│
-├── ai-engine/
-│   ├── models/
-│   ├── services/
-│   ├── main.py
-│   └── requirements.txt
-│
-├── database/
-│   ├── schema.sql
-│   ├── seed.sql
-│   └── migrations/
-│
-├── scripts/
-│   ├── setup_db.ps1
-│   ├── start_all.ps1
-│   └── stop_all.ps1
-│
-├── .gitignore
-└── README.md
-```
+### Option A: Docker Compose (Recommended Full Stack)
 
-*This is a reference structure. Actual repository directories and filenames may differ.*
+1. Copy `.env.example` to `.env` and set `RIDERX_JWT_SECRET` (>= 32 chars) and `POSTGRES_PASSWORD`.
+2. Start all services cleanly:
+   ```bash
+   docker compose up --build
+   ```
+3. Open `http://localhost:8080` (Frontend), `http://127.0.0.1:8085/api/health` (C++ API), and `http://127.0.0.1:8011/health` (FastAPI ML).
+
+### Option B: Local Windows / MSYS2 Build
+
+1. **PostgreSQL 18 Setup**:
+   ```powershell
+   .\scripts\setup_db.ps1 -DbHost 127.0.0.1 -DbPort 5432 -DbName riderx_hunt -DbUser postgres
+   ```
+2. **Python AI Service**:
+   ```powershell
+   pip install -r ai-service/requirements.txt
+   python ai-service/main.py
+   ```
+3. **C++20 Crow Server & Unit Tests**:
+   ```powershell
+   cmake -S backend-cpp -B backend-cpp/build
+   cmake --build backend-cpp/build -j 4
+   ctest --test-dir backend-cpp/build --output-on-failure
+   .\backend-cpp\build\riderx_server.exe
+   ```
+4. **React Frontend**:
+   ```powershell
+   npm --prefix frontend install
+   npm --prefix frontend run dev
+   ```
 
 ---
 
-## 💻 Installation and Setup (Windows)
+## 5. Automated Test Verification
 
-### Prerequisites
+- **C++20 Unit Tests (`CTest`)**: `ctest --test-dir backend-cpp/build --output-on-failure` (Argon2id, HS256 JWT, OTP CSPRNG hashing, rate limiter, validators, authoritative fare math)
+- **Python ML & OSRM Tests (`pytest`)**: `python -m pytest ai-service/tests -v`
+- **Frontend Tests & Build (`Vitest` + `Vite`)**: `npm --prefix frontend test && npm --prefix frontend run build`
+- **Live E2E Integration (`C++ <-> PostgreSQL <-> FastAPI`)**: `python tests/integration_e2e.py`
 
-Install the following:
-
-- Windows 10/11
-- Visual Studio Code
-- Git
-- Node.js and npm
-- Python 3
-- C++20 compiler
-- CMake
-- PostgreSQL 18
-- OpenSSL
-- Crow, libpqxx, and libcurl dependencies
-
-### 1. Clone the Repository
-
-```powershell
-git clone YOUR_REPOSITORY_URL
-cd Rider_X
-```
-
-### 2. Initialize PostgreSQL
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup_db.ps1
-```
-
-### 3. Install Frontend Dependencies
-
-```powershell
-cd frontend
-npm install
-cd ..
-```
-
-### 4. Configure Python AI Engine
-
-```powershell
-cd ai-engine
-
-python -m venv venv
-
-.\venv\Scripts\Activate.ps1
-
-pip install -r requirements.txt
-
-cd ..
-```
-
-If PowerShell blocks activation:
-
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-```
-
-### 5. Build C++ Backend
-
-```powershell
-cd backend-cpp
-
-cmake -S . -B build
-
-cmake --build build --config Release
-
-cd ..
-```
-
-Ensure CMake is configured to locate all required C++ dependencies.
-
----
-
-## ▶️ Running the Application
-
-Start all services from the project root:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\start_all.ps1
-```
-
-Open the application:
-
-**http://localhost:5175**
-
-Service endpoints:
-
-- Frontend: http://localhost:5175
-- C++ Backend: http://localhost:8085
-- AI Engine: http://localhost:8011
-
-Stop all services:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\stop_all.ps1
-```
-
-*The startup scripts must be configured to launch the corresponding services and use the correct environment configuration.*
-
----
-
-## 🔐 Demo Credentials
-
-| Role | Email | Password |
-|---|---|---|
-| Passenger | aarav@riderx.ai | rider123 |
-| Driver | vikram@riderx.ai | driver123 |
-| Admin | admin@riderx.ai | admin123 |
-
-*Demo credentials are intended for local development and testing only.*
-
----
-
-## 🔒 Security
-
-Current security mechanisms include:
-
-- Salted SHA-256 password hashing.
-- HMAC-SHA256 JWT signing.
-- Role-based access control.
-- Driver KYC verification.
-- OTP-based ride-start verification.
-- Protected administrative operations.
-
-**Production considerations:** Use Argon2id or bcrypt for password hashing, HTTPS, secure token management, rate limiting, input validation, and proper secret management.
-
----
-
-## 🔮 Future Enhancements
-
-- Real-time traffic API integration.
-- WebSocket-based live vehicle tracking.
-- Advanced AI route optimization.
-- Dynamic fare calculation.
-- Integrated payment gateway.
-- Emergency SOS functionality.
-- Predictive ride-demand analysis.
-- Mobile applications for passengers and drivers.
-
----
-
-## 📸 Screenshots
-
-Add actual project screenshots to showcase:
-
-- Login and Registration
-- Passenger Dashboard
-- Interactive Map
-- AI Route Comparison
-- Vehicle Selection
-- Driver Dashboard
-- Admin Dashboard
-- Expense Analytics
-
-Example:
-
-```markdown
-![Passenger Dashboard](docs/screenshots/passenger-dashboard.png)
-![AI Route Analysis](docs/screenshots/route-analysis.png)
-![Admin Dashboard](docs/screenshots/admin-dashboard.png)
-```
-
----
-
-## 📄 Disclaimer
-
-Rider X is an educational and portfolio development project. Its functionality and predictions depend on implemented services, available data, and configured integrations. Additional security, testing, and infrastructure are required before production deployment.
-
----
-
-## 👨‍💻 Project
-
-**Rider X — AI-Powered Smart Ride Booking & Route Intelligence Platform**
-
-Built with C++20, React, Python, Machine Learning, and PostgreSQL.
-
-⭐ If you find this project interesting, consider giving the repository a star!
-
-**Smarter Routes. Better Rides. Intelligent Mobility.**
+See [docs/API.md](./docs/API.md) for full endpoint documentation and [PROJECT_AUDIT.md](./PROJECT_AUDIT.md) for architecture & security findings.

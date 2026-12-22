@@ -14,6 +14,7 @@ import {
   Navigation,
   ShieldCheck,
   Sun,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -34,6 +35,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     { to: '/rides', label: 'Bookings & Tracking', icon: Navigation },
     { to: '/history', label: 'Travel History', icon: History },
     { to: '/analytics', label: 'Expense Analytics', icon: BarChart3 },
+    { to: '/wallet', label: 'Wallet & Hub', icon: Wallet },
   ];
 
   const driverLinks = [

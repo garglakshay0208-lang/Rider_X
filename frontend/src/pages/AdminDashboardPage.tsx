@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { api, formatDateTime, formatINR } from '../api';
 import { Ride } from '../types';
+import { AdminOpsPanels } from '../components/AdminOpsPanels';
 
 interface AdminOverview {
   kpis: {
@@ -61,7 +62,7 @@ interface AdminOverview {
 
 export const AdminDashboardPage: React.FC = () => {
   const [data, setData] = useState<AdminOverview | null>(null);
-  const [tab, setTab] = useState<'drivers' | 'users' | 'bookings' | 'payments'>('drivers');
+  const [tab, setTab] = useState<'drivers' | 'users' | 'bookings' | 'payments' | 'vehicles' | 'complaints'>('drivers');
   const [loading, setLoading] = useState(true);
 
   const load = () => {
@@ -107,7 +108,7 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
 
         <div className="inline-flex flex-wrap rounded-xl bg-slate-900 p-1 border border-slate-800">
-          {(['drivers', 'users', 'bookings', 'payments'] as const).map((t) => (
+          {(['drivers', 'users', 'bookings', 'payments', 'vehicles', 'complaints'] as const).map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
@@ -358,6 +359,10 @@ export const AdminDashboardPage: React.FC = () => {
               </tbody>
             </table>
           </div>
+        )}
+
+        {(tab === 'vehicles' || tab === 'complaints') && (
+          <AdminOpsPanels activeTab={tab} />
         )}
       </div>
     </div>

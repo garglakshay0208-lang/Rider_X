@@ -8,8 +8,8 @@ interface AuthContextValue {
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
   register: (payload: Record<string, unknown>) => Promise<User>;
-  setSession: (token: string, user: User) => void;
-  logout: () => void;
+  setSession: (token: string, user: User, refreshToken?: string) => void;
+  logout: () => Promise<void>;
   refreshMe: () => Promise<void>;
 }
 
@@ -30,6 +30,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       localStorage.setItem('riderx_user', JSON.stringify(res.data.user));
     } catch {
       localStorage.removeItem('riderx_token');
+      localStorage.removeItem('riderx_refresh_token');
       localStorage.removeItem('riderx_user');
       setToken(null);
       setUser(null);
@@ -46,36 +47,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const login = async (identifier: string, password: string): Promise<User> => {
-    const cleanId = identifier.trim();
-    const res = await api.post('/auth/login', { identifier: cleanId, email: cleanId, password });
-    const { token: t, user: u } = res.data;
+  const persistAuth = (t: string, u: User, rt?: string) => {
     localStorage.setItem('riderx_token', t);
+    if (rt) localStorage.setItem('riderx_refresh_token', rt);
     localStorage.setItem('riderx_user', JSON.stringify(u));
     setToken(t);
     setUser(u);
+  };
+
+  const login = async (identifier: string, password: string): Promise<User> => {
+    const cleanId = identifier.trim();
+    const res = await api.post('/auth/login', { identifier: cleanId, email: cleanId, password });
+    const { token: t, refresh_token: rt, user: u } = res.data;
+    persistAuth(t, u, rt);
     return u;
   };
 
   const register = async (payload: Record<string, unknown>): Promise<User> => {
     const res = await api.post('/auth/register', payload);
-    const { token: t, user: u } = res.data;
-    localStorage.setItem('riderx_token', t);
-    localStorage.setItem('riderx_user', JSON.stringify(u));
-    setToken(t);
-    setUser(u);
+    const { token: t, refresh_token: rt, user: u } = res.data;
+    persistAuth(t, u, rt);
     return u;
   };
 
-  const setSession = (t: string, u: User) => {
-    localStorage.setItem('riderx_token', t);
-    localStorage.setItem('riderx_user', JSON.stringify(u));
-    setToken(t);
-    setUser(u);
+  const setSession = (t: string, u: User, rt?: string) => {
+    persistAuth(t, u, rt);
   };
 
-  const logout = () => {
+  const logout = async () => {
+    const rt = localStorage.getItem('riderx_refresh_token');
+    try {
+      if (rt) {
+        await api.post('/auth/logout', { refresh_token: rt });
+      }
+    } catch {
+      // ignore network failure during local sign-out
+    }
     localStorage.removeItem('riderx_token');
+    localStorage.removeItem('riderx_refresh_token');
     localStorage.removeItem('riderx_user');
     setToken(null);
     setUser(null);

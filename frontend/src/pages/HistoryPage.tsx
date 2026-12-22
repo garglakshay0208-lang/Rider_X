@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Download, History, Search, Star } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { api, formatDateTime } from '../api';
-import { getFareDisplay, getPaymentDisplay, getRideStatusStyle } from '../lib/rideStatus';
+import { getFareDisplay, getPaymentDisplay, getRideStatusStyle, isRideCancelled } from '../lib/rideStatus';
 import { Ride } from '../types';
 
 export const HistoryPage: React.FC = () => {
@@ -143,7 +143,7 @@ export const HistoryPage: React.FC = () => {
                       <td className="px-4 py-3.5">
                         <div
                           className={`font-mono font-bold ${
-                            r.status === 'cancelled' ? 'text-slate-400' : 'text-emerald-400'
+                            isRideCancelled(r.status) ? 'text-slate-400' : 'text-emerald-400'
                           }`}
                         >
                           {fareInfo.main}

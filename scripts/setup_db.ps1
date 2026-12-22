@@ -1,16 +1,29 @@
-$ErrorActionPreference = "Stop"
-$psql = "C:\msys64\ucrt64\bin\psql.exe"
-$root = Split-Path -Parent $PSScriptRoot
+param(
+    [string]$DbHost = $(if ($env:RIDERX_PG_HOST) { $env:RIDERX_PG_HOST } else { "127.0.0.1" }),
+    [string]$DbPort = $(if ($env:RIDERX_PG_PORT) { $env:RIDERX_PG_PORT } else { "5432" }),
+    [string]$DbName = $(if ($env:RIDERX_PG_DB) { $env:RIDERX_PG_DB } else { "riderx_hunt" }),
+    [string]$DbUser = $(if ($env:RIDERX_PG_USER) { $env:RIDERX_PG_USER } else { "postgres" })
+)
 
-Write-Host "Checking PostgreSQL connection on 127.0.0.1:5432..."
-$exists = & $psql -h 127.0.0.1 -p 5432 -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='riderx_hunt'"
+$ErrorActionPreference = "Stop"
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+$MigrationsDir = Join-Path $RepoRoot "database\migrations"
+
+Write-Host "Ensuring database '$DbName' exists on ${DbHost}:${DbPort}..."
+$exists = & psql -h $DbHost -p $DbPort -U $DbUser -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$DbName'"
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to connect to PostgreSQL at ${DbHost}:${DbPort} as user '$DbUser'."
+}
 if ($exists -ne "1") {
-    Write-Host "Creating database riderx_hunt..."
-    & $psql -h 127.0.0.1 -p 5432 -U postgres -c "CREATE DATABASE riderx_hunt;"
-} else {
-    Write-Host "Database riderx_hunt already exists. Re-applying schema and seed..."
+    & psql -h $DbHost -p $DbPort -U $DbUser -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE $DbName;"
+    if ($LASTEXITCODE -ne 0) { throw "Failed creating database '$DbName'." }
 }
 
-& $psql -h 127.0.0.1 -p 5432 -U postgres -d riderx_hunt -f (Join-Path $root "database\schema.sql")
-& $psql -h 127.0.0.1 -p 5432 -U postgres -d riderx_hunt -f (Join-Path $root "database\seed.sql")
-Write-Host "riderx_hunt database initialized successfully!"
+$migrations = Get-ChildItem -Path $MigrationsDir -Filter "*.sql" | Sort-Object Name
+foreach ($mig in $migrations) {
+    Write-Host "Applying migration: $($mig.Name)..."
+    & psql -h $DbHost -p $DbPort -U $DbUser -d $DbName -v ON_ERROR_STOP=1 -f $mig.FullName
+    if ($LASTEXITCODE -ne 0) { throw "Migration failed: $($mig.Name)" }
+}
+
+Write-Host "All Rider X 2.0 PostgreSQL migrations applied cleanly."

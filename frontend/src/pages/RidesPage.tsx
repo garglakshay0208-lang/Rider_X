@@ -13,7 +13,15 @@ import { api, formatDateTime, formatINR } from '../api';
 import { RideMap } from '../components/RideMap';
 import { useAuth } from '../context/AuthContext';
 import { getVehicleMedia } from '../lib/vehicleMedia';
-import { getFareDisplay, getPaymentDisplay, getRideStatusStyle } from '../lib/rideStatus';
+import {
+  getFareDisplay,
+  getPaymentDisplay,
+  getRideStatusStyle,
+  isRideCancelled,
+  isRideCompleted,
+  isRideInProgress,
+} from '../lib/rideStatus';
+import { useTrackingSocket } from '../hooks/useTrackingSocket';
 import { Ride } from '../types';
 
 export const RidesPage: React.FC = () => {
@@ -27,7 +35,7 @@ export const RidesPage: React.FC = () => {
   const [otpInput, setOtpInput] = useState('');
   const [showDriverSim, setShowDriverSim] = useState(false);
   // Payment state
-  const [payMethod, setPayMethod] = useState<'upi' | 'cash'>('upi');
+  const [payMethod, setPayMethod] = useState<'upi' | 'wallet' | 'cash'>('upi');
   const [upiId, setUpiId] = useState('');
   // Rating state
   const [stars, setStars] = useState(5);
@@ -36,6 +44,22 @@ export const RidesPage: React.FC = () => {
   // Cancel state
   const [cancelReason, setCancelReason] = useState('Change of plans');
   const [autoSim, setAutoSim] = useState(false);
+
+  const { wsConnected } = useTrackingSocket(selected?.id, (frame) => {
+    setRides((prev) =>
+      prev.map((r) =>
+        r.id === (frame.booking_id ?? selected?.id)
+          ? {
+              ...r,
+              live_progress_pct: frame.progress_pct ?? r.live_progress_pct,
+              current_lat: frame.lat ?? r.current_lat,
+              current_lng: frame.lng ?? r.current_lng,
+              status: (frame.status as Ride['status']) ?? r.status,
+            }
+          : r
+      )
+    );
+  });
   const [feedbackMsg, setFeedbackMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -47,7 +71,7 @@ export const RidesPage: React.FC = () => {
       setRides(list);
       const target =
         (keepId && list.find((r) => r.id === keepId)) ||
-        list.find((r) => ['in_progress', 'arriving', 'accepted', 'requested'].includes(r.status)) ||
+        list.find((r) => ['in_progress', 'arriving', 'accepted', 'requested', 'DRIVER_ASSIGNED', 'RIDE_STARTED', 'REQUESTED', 'ACCEPTED'].includes(r.status)) ||
         list[0] ||
         null;
       setSelected(target);
@@ -63,7 +87,7 @@ export const RidesPage: React.FC = () => {
 
   // Live auto-simulation when user toggles "Simulate Live Drive"
   useEffect(() => {
-    if (!autoSim || !selected || selected.status !== 'in_progress') return;
+    if (!autoSim || !selected || !isRideInProgress(selected.status)) return;
     const timer = setInterval(async () => {
       try {
         if (selected.live_progress_pct >= 100) {
@@ -137,7 +161,7 @@ export const RidesPage: React.FC = () => {
   const handlePay = async () => {
     if (!selected) return;
     try {
-      const timing = selected.status === 'completed' ? 'post_ride' : 'pre_ride';
+      const timing = isRideCompleted(selected.status) ? 'post_ride' : 'pre_ride';
       const res = await api.post(`/rides/${selected.id}/pay`, {
         method: payMethod,
         payment_timing: timing,
@@ -270,7 +294,7 @@ export const RidesPage: React.FC = () => {
                     <span className="text-slate-400">
                       {r.scheduled_at ? `Sched: ${formatDateTime(r.scheduled_at)}` : formatDateTime(r.created_at)}
                     </span>
-                    <span className={`font-mono font-bold ${r.status === 'cancelled' ? 'text-slate-400' : 'text-white'}`}>
+                    <span className={`font-mono font-bold ${isRideCancelled(r.status) ? 'text-slate-400' : 'text-white'}`}>
                       {getFareDisplay(r).main}
                     </span>
                   </div>
@@ -314,7 +338,7 @@ export const RidesPage: React.FC = () => {
                 ]}
                 selectedRouteId="active_route"
                 liveVehicle={
-                  selected.status === 'in_progress' || selected.status === 'arriving'
+                  isRideInProgress(selected.status) || selected.status === 'arriving' || selected.status === 'DRIVER_ASSIGNED'
                     ? {
                         lat: selected.current_lat,
                         lng: selected.current_lng,
@@ -327,14 +351,14 @@ export const RidesPage: React.FC = () => {
 
               {/* Ride Telemetry & Driver Info */}
               <div className="glass-card rounded-2xl p-5 space-y-4">
-                {selected.status !== 'cancelled' && (
+                {!isRideCancelled(selected.status) && (
                   <div className="grid grid-cols-5 gap-1.5 text-center text-[10px] font-semibold pb-2 border-b border-slate-800/60">
                     {[
                       { label: 'Booked', done: true },
-                      { label: 'Driver Ready', done: Boolean(selected.driver_name) || ['accepted', 'arriving', 'in_progress', 'completed'].includes(selected.status) },
+                      { label: 'Driver Ready', done: Boolean(selected.driver_name) || ['accepted', 'arriving', 'in_progress', 'completed', 'DRIVER_ASSIGNED', 'ACCEPTED', 'RIDE_STARTED', 'RIDE_COMPLETED', 'PAYMENT_COMPLETED'].includes(selected.status) },
                       { label: 'PIN Verified', done: selected.otp_verified },
-                      { label: 'On Trip', done: ['in_progress', 'completed'].includes(selected.status) },
-                      { label: 'Done', done: selected.status === 'completed' },
+                      { label: 'On Trip', done: isRideInProgress(selected.status) || isRideCompleted(selected.status) },
+                      { label: 'Done', done: isRideCompleted(selected.status) },
                     ].map((st, i) => (
                       <div key={st.label} className="space-y-1">
                         <div
@@ -370,7 +394,7 @@ export const RidesPage: React.FC = () => {
                   <div className="text-right">
                     <div
                       className={`font-mono text-xl font-extrabold ${
-                        selected.status === 'cancelled' ? 'text-slate-400' : 'text-emerald-400'
+                        isRideCancelled(selected.status) ? 'text-slate-400' : 'text-emerald-400'
                       }`}
                     >
                       {getFareDisplay(selected).main}
@@ -410,7 +434,7 @@ export const RidesPage: React.FC = () => {
                 )}
 
                 {/* OTP Verification Flow (Separated: Passenger shares PIN -> Driver submits on /driver) */}
-                {!selected.otp_verified && !['completed', 'cancelled'].includes(selected.status) && (
+                {!selected.otp_verified && !isRideCompleted(selected.status) && !isRideCancelled(selected.status) && (
                   <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
@@ -486,11 +510,11 @@ export const RidesPage: React.FC = () => {
                 )}
 
                 {/* Live Progress Controls */}
-                {selected.status === 'in_progress' && (
+                {isRideInProgress(selected.status) && (
                   <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-emerald-300">
-                        Live Route Telemetry • {selected.live_progress_pct}% Complete
+                        {wsConnected ? 'Live WebSocket Telemetry' : 'Route Telemetry'} • {selected.live_progress_pct}% Complete
                       </span>
                       <span className="font-mono text-xs text-slate-300">
                         Remaining: {Math.max(0, Math.round(selected.estimated_duration_min * (1 - selected.live_progress_pct / 100)))} min
@@ -502,22 +526,25 @@ export const RidesPage: React.FC = () => {
                         style={{ width: `${selected.live_progress_pct}%` }}
                       />
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setAutoSim((s) => !s)}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-3.5 py-2 text-xs font-bold text-slate-950"
                       >
                         <Play className="h-3.5 w-3.5" />
-                        {autoSim ? 'Pause Live Simulation' : 'Simulate Live Drive'}
+                        {autoSim ? 'Pause Demo Telemetry' : 'Demo GPS Simulation'}
                       </button>
                       <button
                         type="button"
                         onClick={handleAdvanceProgress}
                         className="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:border-cyan-400"
                       >
-                        Step +18% Along Route
+                        Step +18% (Demo)
                       </button>
+                      <span className="text-[11px] text-amber-300 font-medium">
+                        Demo telemetry unless driver GPS ping is active
+                      </span>
                       <button
                         type="button"
                         onClick={handleCompleteRide}
@@ -530,7 +557,7 @@ export const RidesPage: React.FC = () => {
                 )}
 
                 {/* Cancelled State Banner (Payment cleanly Waived or Refunded) */}
-                {selected.status === 'cancelled' && (
+                {isRideCancelled(selected.status) && (
                   <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-xs font-bold text-rose-300">Booking Cancelled</div>
@@ -545,7 +572,7 @@ export const RidesPage: React.FC = () => {
                 )}
 
                 {/* Payment Section (Pre or Post Ride, UPI or Cash) */}
-                {selected.status !== 'cancelled' && (
+                {!isRideCancelled(selected.status) && (
                   <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
@@ -572,7 +599,7 @@ export const RidesPage: React.FC = () => {
                     ) : (
                       <div className="space-y-2.5 mt-2">
                         <div className="flex flex-wrap gap-2">
-                          {(['upi', 'cash'] as const).map((m) => (
+                          {(['upi', 'wallet', 'cash'] as const).map((m) => (
                             <button
                               key={m}
                               type="button"
@@ -608,7 +635,7 @@ export const RidesPage: React.FC = () => {
                 )}
 
                 {/* Rating & Feedback (after completion) */}
-                {selected.status === 'completed' && (
+                {isRideCompleted(selected.status) && (
                   <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
                     <div className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
                       <Star className="h-4 w-4 text-amber-400" />

@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { AxiosRequestConfig } from 'axios';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
@@ -14,6 +14,67 @@ api.interceptors.request.use((config) => {
   }
   return config;
 });
+
+let refreshPromise: Promise<string | null> | null = null;
+
+api.interceptors.response.use(
+  (res) => res,
+  async (err) => {
+    const original = err?.config as (AxiosRequestConfig & { _retry?: boolean }) | undefined;
+    const status = err?.response?.status;
+    const url = original?.url || '';
+    const isAuthEndpoint =
+      url.includes('/auth/login') ||
+      url.includes('/auth/register') ||
+      url.includes('/auth/refresh');
+
+    if (status === 401 && original && !original._retry && !isAuthEndpoint) {
+      const rtok = localStorage.getItem('riderx_refresh_token');
+      if (rtok) {
+        original._retry = true;
+        if (!refreshPromise) {
+          refreshPromise = axios
+            .post(`${API_BASE}/auth/refresh`, { refresh_token: rtok }, { timeout: 8000 })
+            .then((r) => {
+              const newTok = r.data?.token as string | undefined;
+              const newRefresh = r.data?.refresh_token as string | undefined;
+              if (newTok) {
+                localStorage.setItem('riderx_token', newTok);
+                if (newRefresh) localStorage.setItem('riderx_refresh_token', newRefresh);
+                return newTok;
+              }
+              return null;
+            })
+            .catch(() => null)
+            .finally(() => {
+              refreshPromise = null;
+            });
+        }
+        const refreshed = await refreshPromise;
+        if (refreshed) {
+          original.headers = { ...(original.headers || {}), Authorization: `Bearer ${refreshed}` };
+          return api(original);
+        }
+      }
+    }
+    return Promise.reject(err);
+  }
+);
+
+export function getTrackingWsUrl(): string | null {
+  const explicitWs = import.meta.env.VITE_WS_URL as string | undefined;
+  if (explicitWs) return explicitWs;
+  if (API_BASE.startsWith('http://') || API_BASE.startsWith('https://')) {
+    const u = new URL(API_BASE);
+    const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${u.host}/ws/tracking`;
+  }
+  if (typeof window !== 'undefined' && (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost')) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws/tracking`;
+  }
+  return null;
+}
 
 export function formatINR(val: number | undefined | null): string {
   const n = Number(val ?? 0);

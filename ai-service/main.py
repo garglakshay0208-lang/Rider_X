@@ -1,7 +1,7 @@
 """
-Rider X AI/ML Microservice (Python + FastAPI + scikit-learn)
-Runs on port 8011 and serves route intelligence, ETA/fare prediction,
-driver matching rankings, and historical commute analytics.
+Rider X AI/ML Microservice (Python + FastAPI + scikit-learn + OSRM)
+Runs on port 8011 and serves OSRM road-network route intelligence,
+experimental ETA/suitability forecasting, driver ranking, and model telemetry.
 """
 
 from __future__ import annotations
@@ -19,13 +19,16 @@ from route_engine import MODEL_METADATA, analyze_routes, rank_drivers
 
 app = FastAPI(
     title="Rider X AI Route Intelligence Engine",
-    version="1.0.0",
-    description="ML-powered multi-route comparison, ETA/fare forecasting, and driver ranking service.",
+    version="2.0.0",
+    description="Real road-network routing + ML ETA/suitability prediction and driver ranking.",
 )
+
+cors_env = os.environ.get("RIDERX_CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173")
+allowed_origins = [o.strip() for o in cors_env.split(",") if o.strip()]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -51,23 +54,23 @@ class DriverItem(BaseModel):
     name: str
     vehicle_model: str
     vehicle_number: str
-    current_lat: float
-    current_lng: float
-    rating_avg: float = 4.8
-    total_trips: int = 100
+    current_lat: float = Field(..., ge=-90, le=90)
+    current_lng: float = Field(..., ge=-180, le=180)
+    rating_avg: float = Field(4.8, ge=1.0, le=5.0)
+    total_trips: int = Field(100, ge=0)
     vehicle_slug: str = "car-5"
 
 
 class RankDriversRequest(BaseModel):
-    pickup_lat: float
-    pickup_lng: float
+    pickup_lat: float = Field(..., ge=-90, le=90)
+    pickup_lng: float = Field(..., ge=-180, le=180)
     drivers: list[DriverItem]
 
 
 class RideMetricItem(BaseModel):
-    distance_km: float
-    final_fare: float
-    estimated_duration_min: int
+    distance_km: float = Field(..., gt=0)
+    final_fare: float = Field(..., ge=0)
+    estimated_duration_min: int = Field(..., ge=0)
     route_type: str = "ai_recommended"
     traffic_level: str = "Moderate"
 
@@ -81,9 +84,15 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "riderx-ai-engine",
+        "version": "2.0.0",
         "model_dir": str(MODEL_DIR),
         "model_metadata": MODEL_METADATA,
     }
+
+
+@app.get("/model-info")
+def model_info() -> dict[str, Any]:
+    return {"model": MODEL_METADATA}
 
 
 @app.post("/predict-routes")
@@ -141,4 +150,4 @@ def retrain() -> dict[str, Any]:
 
 if __name__ == "__main__":
     port = int(os.environ.get("AI_SERVICE_PORT", "8011"))
-    uvicorn.run("main:app", host="127.0.0.1", port=port, reload=False)
+    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)

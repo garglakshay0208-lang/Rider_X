@@ -1,6 +1,12 @@
 {
-  "model_family": "GradientBoostingRegressor (scikit-learn)",
-  "training_samples": 3200,
+  "model_family": "Pipeline(StandardScaler -> GradientBoostingRegressor) tuned via 3-fold GridSearchCV",
+  "is_experimental_synthetic_benchmark": true,
+  "dataset_source": "Synthetic Benchmark (Experimental): calibrated Delhi-NCR & NH-44 speed-flow simulator (3,200 corridors)",
+  "training_samples": 2560,
+  "test_samples": 640,
+  "total_samples": 3200,
+  "cv_folds": 3,
+  "train_test_split": "80% train / 20% holdout test (seed=42, zero leakage)",
   "features": [
     "distance_km",
     "hour_of_day",
@@ -11,18 +17,29 @@
     "historical_delay_factor",
     "weather_severity"
   ],
-  "duration_r2": 0.9944,
-  "duration_mae_min": 1.86,
-  "suitability_r2": 0.9896,
-  "suitability_mae_pts": 1.81,
+  "duration_best_params": {
+    "gbr__learning_rate": 0.08,
+    "gbr__max_depth": 4,
+    "gbr__n_estimators": 160
+  },
+  "suitability_best_params": {
+    "gbr__learning_rate": 0.08,
+    "gbr__max_depth": 4,
+    "gbr__n_estimators": 160
+  },
+  "duration_r2": 0.9945,
+  "duration_mae_min": 4.74,
+  "duration_rmse_min": 8.68,
+  "suitability_r2": 0.9876,
+  "suitability_mae_pts": 2.01,
   "feature_importances": {
-    "distance_km": 0.0202,
-    "hour_of_day": 0.0001,
-    "is_peak_hour": 0.0054,
-    "congestion_index": 0.5809,
-    "signal_density": 0.0733,
-    "highway_ratio": 0.1916,
-    "historical_delay_factor": 0.128,
-    "weather_severity": 0.0005
+    "distance_km": 0.0236,
+    "hour_of_day": 0.0002,
+    "is_peak_hour": 0.0027,
+    "congestion_index": 0.0853,
+    "signal_density": 0.0984,
+    "highway_ratio": 0.7626,
+    "historical_delay_factor": 0.027,
+    "weather_severity": 0.0003
   }
 }
