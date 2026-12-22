@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Compass,
+  History,
   MapPin,
   Navigation,
   Sparkles,
@@ -16,11 +17,20 @@ import { api, formatDateTime, formatINR } from '../api';
 import { RideMap } from '../components/RideMap';
 import { useAuth } from '../context/AuthContext';
 import { getFareDisplay, getRideStatusStyle } from '../lib/rideStatus';
-import { ExpenseAnalytics, Ride, RouteAnalysisResponse } from '../types';
+import { getVehicleMedia } from '../lib/vehicleMedia';
+import { ExpenseAnalytics, Ride, RouteAnalysisResponse, VehicleCategory } from '../types';
+
+function getGreeting(): string {
+  const hr = new Date().getHours();
+  if (hr < 12) return 'Good morning';
+  if (hr < 17) return 'Good afternoon';
+  return 'Good evening';
+}
 
 export const DashboardPage: React.FC = () => {
   const { user } = useAuth();
   const [rides, setRides] = useState<Ride[]>([]);
+  const [vehicles, setVehicles] = useState<VehicleCategory[]>([]);
   const [analytics, setAnalytics] = useState<ExpenseAnalytics | null>(null);
   const [previewRoutes, setPreviewRoutes] = useState<RouteAnalysisResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -29,6 +39,7 @@ export const DashboardPage: React.FC = () => {
     Promise.all([
       api.get('/rides'),
       api.get('/analytics/expenses'),
+      api.get('/vehicles'),
       api.post<RouteAnalysisResponse>('/routes/analyze', {
         pickup_lat: 28.6315,
         pickup_lng: 77.2167,
@@ -40,9 +51,10 @@ export const DashboardPage: React.FC = () => {
         drop_name: 'IGI Airport Terminal 3',
       }),
     ])
-      .then(([rRes, aRes, routeRes]) => {
+      .then(([rRes, aRes, vRes, routeRes]) => {
         setRides(rRes.data.rides || []);
         setAnalytics(aRes.data);
+        setVehicles(vRes.data.vehicles || []);
         setPreviewRoutes(routeRes.data);
       })
       .finally(() => setLoading(false));
@@ -56,32 +68,40 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header Banner */}
-      <div className="glass-card rounded-lg p-6">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-white">
-              Welcome back, {user?.full_name}
+      {/* Attractive Welcome Hero Banner */}
+      <div className="relative overflow-hidden glass-card rounded-2xl p-6 sm:p-7">
+        <div className="pointer-events-none absolute -right-12 -top-12 h-44 w-44 rounded-full bg-cyan-500/15 blur-2xl" />
+        <div className="pointer-events-none absolute right-24 -bottom-14 h-40 w-40 rounded-full bg-amber-400/15 blur-2xl" />
+
+        <div className="relative flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-3 py-1 text-[11px] font-semibold text-emerald-300">
+              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+              Ready to Ride · Wallet Balance {formatINR(user?.wallet_balance ?? 0)}
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+              {getGreeting()}, {user?.full_name}
             </h1>
-            <p className="mt-1 text-sm text-slate-400">
-              Compare multi-route traffic, book any vehicle tier, and track ride expenses.
+            <p className="text-sm text-slate-400 max-w-xl">
+              Compare 4 traffic routes before every booking, pick your ride tier, and track trips with pickup PIN security.
             </p>
           </div>
-          <div className="flex flex-wrap gap-3">
+
+          <div className="flex flex-wrap gap-3 shrink-0">
             <Link
               to="/book"
-              className="rx-btn-primary inline-flex items-center gap-2 rounded-md px-5 py-2.5 text-sm transition-colors"
+              className="rx-btn-primary inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm transition-all"
             >
               <Compass className="h-4 w-4" />
-              Book Smart Ride
+              Book a New Ride
               <ArrowRight className="h-4 w-4" />
             </Link>
             <Link
-              to="/analytics"
-              className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-900/80 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:border-slate-500 transition-colors"
+              to="/rides"
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/70 px-4 py-3 text-sm font-semibold text-slate-200 hover:border-cyan-400/60 transition-colors"
             >
-              <BarChart3 className="h-4 w-4" />
-              Expense Insights
+              <Navigation className="h-4 w-4 text-cyan-400" />
+              Live Tracking
             </Link>
           </div>
         </div>
@@ -89,19 +109,21 @@ export const DashboardPage: React.FC = () => {
 
       {/* Active Ride Alert if any */}
       {activeRide && (
-        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="rounded-2xl border border-emerald-500/40 bg-gradient-to-r from-emerald-500/15 via-cyan-500/10 to-transparent p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="flex items-start gap-3">
-            <Navigation className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300 shrink-0">
+              <Navigation className="h-5 w-5" />
+            </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-white">
                   Active Ride {activeRide.booking_code}
                 </span>
-                <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-xs font-medium capitalize text-emerald-300">
+                <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-semibold capitalize text-emerald-300">
                   {activeRide.status.replace('_', ' ')}
                 </span>
-                <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-xs font-semibold text-cyan-300 border border-slate-700">
-                  OTP: {activeRide.otp_code}
+                <span className="rounded-lg bg-cyan-500/15 px-2.5 py-0.5 font-mono text-xs font-bold text-cyan-300 border border-cyan-500/30">
+                  Pickup PIN: {activeRide.otp_code}
                 </span>
               </div>
               <div className="mt-1 text-xs text-slate-300">
@@ -111,67 +133,117 @@ export const DashboardPage: React.FC = () => {
           </div>
           <Link
             to="/rides"
-            className="inline-flex items-center gap-2 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition-colors shrink-0"
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition-colors shrink-0"
           >
             Open Live Tracking <ArrowRight className="h-3.5 w-3.5" />
           </Link>
         </div>
       )}
 
-      {/* 4-Point KPI Grid */}
+      {/* 4 Vibrant Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="glass-card rounded-lg p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Total Travel Spend</span>
-            <Wallet className="h-4 w-4 text-cyan-400" />
+        <div className="glass-card rounded-2xl p-5 hover:border-cyan-400/40">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-400">Money Spent</span>
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
+              <Wallet className="h-4 w-4" />
+            </div>
           </div>
-          <div className="mt-3 font-mono text-2xl font-bold text-white">
+          <div className="mt-3 font-mono text-2xl sm:text-3xl font-extrabold text-white">
             {loading ? '...' : formatINR(analytics?.summary.total_spent)}
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            Avg {formatINR(analytics?.summary.avg_fare)} per completed trip
+            Avg {formatINR(analytics?.summary.avg_fare)} per trip
           </div>
         </div>
 
-        <div className="glass-card rounded-lg p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Completed Rides</span>
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+        <div className="glass-card rounded-2xl p-5 hover:border-emerald-400/40">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-400">Completed Trips</span>
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+              <CheckCircle2 className="h-4 w-4" />
+            </div>
           </div>
-          <div className="mt-3 font-mono text-2xl font-bold text-white">
+          <div className="mt-3 font-mono text-2xl sm:text-3xl font-extrabold text-white">
             {loading ? '...' : analytics?.summary.completed_rides ?? 0}
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            {Number(analytics?.summary.total_km ?? 0).toFixed(1)} km total distance covered
+            {Number(analytics?.summary.total_km ?? 0).toFixed(1)} km travelled
           </div>
         </div>
 
-        <div className="glass-card rounded-lg p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>AI Time & Cost Saved</span>
-            <TrendingDown className="h-4 w-4 text-emerald-400" />
+        <div className="glass-card rounded-2xl p-5 hover:border-amber-400/40">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-400">Time Saved</span>
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+              <TrendingDown className="h-4 w-4" />
+            </div>
           </div>
-          <div className="mt-3 font-mono text-2xl font-bold text-emerald-400">
+          <div className="mt-3 font-mono text-2xl sm:text-3xl font-extrabold text-emerald-400">
             {loading ? '...' : `${analytics?.ai_insights?.estimated_minutes_saved ?? 0} min`}
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            Est. {formatINR(analytics?.ai_insights?.estimated_fare_saved ?? 0)} saved via smart corridors
+            Est. {formatINR(analytics?.ai_insights?.estimated_fare_saved ?? 0)} saved on fast routes
           </div>
         </div>
 
-        <div className="glass-card rounded-lg p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Upcoming Scheduled</span>
-            <CalendarClock className="h-4 w-4 text-amber-400" />
+        <div className="glass-card rounded-2xl p-5 hover:border-indigo-400/40">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-400">Scheduled Rides</span>
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
+              <CalendarClock className="h-4 w-4" />
+            </div>
           </div>
-          <div className="mt-3 font-mono text-2xl font-bold text-white">{upcomingCount}</div>
+          <div className="mt-3 font-mono text-2xl sm:text-3xl font-extrabold text-white">{upcomingCount}</div>
           <div className="mt-1 text-xs text-slate-400">
-            <Link to="/rides" className="rx-accent-text hover:underline">
-              Manage booking schedule →
+            <Link to="/rides" className="rx-accent-text font-semibold hover:underline">
+              Manage schedule →
             </Link>
           </div>
         </div>
       </div>
+
+      {/* Quick Pick Vehicle Gallery Strip */}
+      {vehicles.length > 0 && (
+        <div className="glass-card rounded-2xl p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-bold text-white">Choose Your Ride Tier</h2>
+              <p className="text-xs text-slate-400">Tap any vehicle to jump straight into route comparison &amp; booking</p>
+            </div>
+            <Link to="/fleet" className="text-xs font-semibold rx-accent-text hover:underline">
+              View All Rates →
+            </Link>
+          </div>
+          <div className="flex gap-3 overflow-x-auto pb-1">
+            {vehicles.map((v) => {
+              const media = getVehicleMedia(v.slug);
+              return (
+                <Link
+                  key={v.id}
+                  to="/book"
+                  className="group min-w-[155px] flex-1 rounded-xl border border-slate-700/60 bg-slate-900/40 p-2.5 hover:border-cyan-400/60 transition-all shrink-0"
+                >
+                  <div className={`h-20 w-full rounded-lg border bg-gradient-to-br ${media.frameClass} flex items-center justify-center overflow-hidden`}>
+                    <img
+                      src={media.image}
+                      alt={v.name}
+                      className="h-full w-full object-contain p-1.5 transition-transform duration-200 group-hover:scale-105"
+                    />
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-1 text-xs font-bold text-white">
+                    <span className="truncate">{v.name.split(' (')[0]}</span>
+                    <span className="font-mono text-[11px] rx-accent-text shrink-0">{formatINR(v.base_fare)}+</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    {v.seating_capacity} Seats · {formatINR(v.per_km_rate)}/km
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Interactive Live Corridor Map */}
       <div className="glass-card rounded-lg p-5 space-y-3">
@@ -322,27 +394,54 @@ export const DashboardPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="glass-card rounded-lg p-5 space-y-2.5">
+          <div className="glass-card rounded-2xl p-5 space-y-2.5">
             <div className="text-sm font-bold text-white mb-2">Quick Actions</div>
             <Link
               to="/book"
-              className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-slate-600 transition-colors"
+              className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-cyan-400/50 transition-colors"
             >
-              <span>Book a New Ride</span>
+              <span className="inline-flex items-center gap-2">
+                <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-amber-400/15 text-amber-400">
+                  <Compass className="h-3.5 w-3.5" />
+                </span>
+                Book a New Ride
+              </span>
               <ArrowRight className="h-3.5 w-3.5 rx-accent-text" />
             </Link>
             <Link
               to="/rides"
-              className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-slate-600 transition-colors"
+              className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-emerald-400/50 transition-colors"
             >
-              <span>View Active Rides &amp; Pickup PIN</span>
+              <span className="inline-flex items-center gap-2">
+                <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
+                  <Navigation className="h-3.5 w-3.5" />
+                </span>
+                Active Rides &amp; Pickup PIN
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 rx-accent-text" />
+            </Link>
+            <Link
+              to="/history"
+              className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-sky-400/50 transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
+                  <History className="h-3.5 w-3.5" />
+                </span>
+                Travel History &amp; Receipts
+              </span>
               <ArrowRight className="h-3.5 w-3.5 rx-accent-text" />
             </Link>
             <Link
               to="/analytics"
-              className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-slate-600 transition-colors"
+              className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-indigo-400/50 transition-colors"
             >
-              <span>See Spending Summary</span>
+              <span className="inline-flex items-center gap-2">
+                <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-400">
+                  <BarChart3 className="h-3.5 w-3.5" />
+                </span>
+                Spending Charts
+              </span>
               <ArrowRight className="h-3.5 w-3.5 rx-accent-text" />
             </Link>
           </div>
