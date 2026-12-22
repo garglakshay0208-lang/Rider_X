@@ -3,7 +3,7 @@ import L from 'leaflet';
 import { RankedDriver, RouteOption } from '../types';
 import { useTheme } from '../context/ThemeContext';
 
-type MapStyleMode = 'roadmap' | 'satellite' | 'street' | 'dark';
+type MapStyleMode = 'roadmap' | 'satellite' | 'street';
 
 interface RideMapProps {
   pickup: { name: string; lat: number; lng: number } | null;
@@ -20,7 +20,7 @@ interface RideMapProps {
 const makePin = (color: string, label: string) =>
   L.divIcon({
     className: 'custom-rx-pin',
-    html: `<div style="width:24px;height:24px;border-radius:6px;background:${color};border:2px solid #0F1115;color:#0F1115;font-weight:700;font-size:11px;display:flex;align-items:center;justify-content:center;">${label}</div>`,
+    html: `<div style="width:24px;height:24px;border-radius:6px;background:${color};border:2px solid #FFFFFF;color:#FFFFFF;box-shadow:0 2px 6px rgba(15,23,42,0.28);font-weight:700;font-size:11px;display:flex;align-items:center;justify-content:center;">${label}</div>`,
     iconSize: [24, 24],
     iconAnchor: [12, 12],
   });
@@ -28,7 +28,7 @@ const makePin = (color: string, label: string) =>
 const makeDriverPin = (name: string) =>
   L.divIcon({
     className: 'custom-rx-driver',
-    html: `<div title="${name}" style="width:20px;height:20px;border-radius:4px;background:#10B981;border:2px solid #0F1115;color:#0F1115;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;">D</div>`,
+    html: `<div title="${name}" style="width:20px;height:20px;border-radius:4px;background:#059669;border:2px solid #FFFFFF;color:#FFFFFF;box-shadow:0 2px 5px rgba(15,23,42,0.25);font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;">D</div>`,
     iconSize: [20, 20],
     iconAnchor: [10, 10],
   });
@@ -55,13 +55,6 @@ function resolveTileConfig(
     return {
       url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
       attribution: '&copy; OpenStreetMap contributors',
-      subdomains: ['a', 'b', 'c'],
-    };
-  }
-  if (mode === 'dark') {
-    return {
-      url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
       subdomains: ['a', 'b', 'c'],
     };
   }
@@ -223,14 +216,14 @@ export const RideMap: React.FC<RideMapProps> = ({
     }
 
     if (pickup) {
-      L.marker([pickup.lat, pickup.lng], { icon: makePin('#06B6D4', 'P') })
+      L.marker([pickup.lat, pickup.lng], { icon: makePin('#0284C7', 'P') })
         .bindPopup(`<b>Pickup:</b> ${pickup.name}`)
         .addTo(group);
       boundsPts.push([pickup.lat, pickup.lng]);
     }
 
     if (drop) {
-      L.marker([drop.lat, drop.lng], { icon: makePin('#F59E0B', 'D') })
+      L.marker([drop.lat, drop.lng], { icon: makePin('#EA580C', 'D') })
         .bindPopup(`<b>Destination:</b> ${drop.name}`)
         .addTo(group);
       boundsPts.push([drop.lat, drop.lng]);
@@ -260,25 +253,24 @@ export const RideMap: React.FC<RideMapProps> = ({
   }, [pickup, drop, routes, selectedRouteId, drivers, liveVehicle, onSelectRoute]);
 
   return (
-    <div className={`relative w-full min-h-[300px] overflow-hidden rounded-lg border border-slate-800/80 ${heightClass}`}>
+    <div className={`relative w-full min-h-[300px] overflow-hidden rounded-lg border border-slate-300/70 ${heightClass}`}>
       <div ref={containerRef} className="h-full w-full z-0" />
-      <div className="absolute top-3 right-3 z-[400] flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-950/90 p-1 shadow-lg">
+      <div className="absolute top-3 right-3 z-[400] flex items-center gap-1 rounded-md border border-slate-200 bg-white/95 backdrop-blur p-1 shadow-md">
         {(
           [
             { id: 'roadmap', label: 'Google Map' },
             { id: 'satellite', label: 'Satellite' },
             { id: 'street', label: 'Street' },
-            { id: 'dark', label: 'Dark' },
           ] as { id: MapStyleMode; label: string }[]
         ).map((m) => (
           <button
             key={m.id}
             type="button"
             onClick={() => setMapMode(m.id)}
-            className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+            className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
               mapMode === m.id
-                ? 'bg-amber-400 text-slate-950'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                ? 'bg-amber-400 text-slate-900 shadow-sm'
+                : 'text-slate-700 hover:bg-slate-100'
             }`}
           >
             {m.label}
@@ -286,14 +278,17 @@ export const RideMap: React.FC<RideMapProps> = ({
         ))}
       </div>
       <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-wrap gap-1.5 max-w-[92%]">
-        <span className="rounded bg-slate-950/90 px-2 py-1 text-[11px] font-medium text-cyan-300 border border-slate-700">
+        <span className="inline-flex items-center gap-1.5 rounded-md bg-white/95 backdrop-blur px-2 py-1 text-[11px] font-semibold text-sky-700 border border-sky-200 shadow-sm">
+          <span className="h-2.5 w-2.5 rounded bg-sky-600 inline-block" />
           P Pickup
         </span>
-        <span className="rounded bg-slate-950/90 px-2 py-1 text-[11px] font-medium text-amber-300 border border-slate-700">
+        <span className="inline-flex items-center gap-1.5 rounded-md bg-white/95 backdrop-blur px-2 py-1 text-[11px] font-semibold text-orange-700 border border-orange-200 shadow-sm">
+          <span className="h-2.5 w-2.5 rounded bg-orange-600 inline-block" />
           D Destination
         </span>
         {drivers.length > 0 && (
-          <span className="rounded bg-slate-950/90 px-2 py-1 text-[11px] font-medium text-emerald-300 border border-slate-700">
+          <span className="inline-flex items-center gap-1.5 rounded-md bg-white/95 backdrop-blur px-2 py-1 text-[11px] font-semibold text-emerald-700 border border-emerald-200 shadow-sm">
+            <span className="h-2.5 w-2.5 rounded bg-emerald-600 inline-block" />
             C Captains
           </span>
         )}
@@ -304,15 +299,15 @@ export const RideMap: React.FC<RideMapProps> = ({
               key={rt.id}
               type="button"
               onClick={() => onSelectRoute?.(rt)}
-              className={`pointer-events-auto inline-flex items-center gap-1.5 rounded px-2 py-1 text-[10px] font-semibold border transition ${
+              className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[10px] font-semibold border backdrop-blur transition shadow-sm ${
                 isSel
-                  ? 'bg-slate-950 text-white border-white/60 shadow'
-                  : 'bg-slate-950/85 text-slate-300 border-slate-700/80 hover:border-slate-500'
+                  ? 'bg-sky-50 text-sky-900 border-sky-500 ring-1 ring-sky-400/50'
+                  : 'bg-white/95 text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300'
               }`}
             >
               <span
-                className="inline-block h-2 w-2 rounded-full shrink-0"
-                style={{ backgroundColor: rt.color || '#06B6D4' }}
+                className="inline-block h-2.5 w-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: rt.color || '#0284C7' }}
               />
               <span className="truncate max-w-[115px]">{rt.name.split(' (')[0]}</span>
               <span className="font-mono text-[10px] opacity-80">{rt.estimated_duration_min}m</span>
