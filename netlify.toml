@@ -1,5 +1,5 @@
 [build]
-  command = "npm install && npm --prefix frontend install && VITE_MAP_API_KEY=public-tile-mode npm --prefix frontend run build"
+  command = "rm -rf node_modules frontend/node_modules frontend/dist && npm ci && npm --prefix frontend ci && VITE_MAP_API_KEY=public-tile-mode npm --prefix frontend run build"
   publish = "frontend/dist"
   functions = "netlify/functions"
 
