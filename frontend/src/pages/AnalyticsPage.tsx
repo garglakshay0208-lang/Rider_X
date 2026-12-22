@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Route, Sparkles, TrendingUp, Wallet } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, BarChart3, Compass, Route, Sparkles, TrendingUp, Wallet } from 'lucide-react';
 import { api, formatINR } from '../api';
 import { ExpenseAnalytics } from '../types';
 
@@ -84,7 +85,7 @@ export const AnalyticsPage: React.FC = () => {
             {data.by_route.length}
           </div>
           <div className="text-xs text-slate-400 mt-1">
-            ML Duration R² = {data.ai_insights.model_accuracy?.duration_r2 ?? 0.99}
+            Avg pace across completed trips
           </div>
         </div>
       </div>
@@ -94,7 +95,18 @@ export const AnalyticsPage: React.FC = () => {
         <div className="lg:col-span-7 glass-card rounded-2xl p-5">
           <h2 className="text-base font-bold text-white mb-4">Monthly Expenditure Trend</h2>
           {data.monthly.length === 0 ? (
-            <div className="py-10 text-center text-sm text-slate-400">No monthly spend data yet.</div>
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-700/70 bg-slate-900/30 py-10 px-6 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-cyan-500/15 text-cyan-300 mb-3">
+                <BarChart3 className="h-6 w-6" />
+              </div>
+              <div className="text-sm font-bold text-white">No Completed Spend Recorded Yet</div>
+              <p className="mt-1 max-w-sm text-xs text-slate-400">
+                Complete your first smart-routed trip to unlock monthly expenditure bars, vehicle cost shares, and corridor-wise savings.
+              </p>
+              <Link to="/book" className="rx-btn-primary mt-4 inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-xs">
+                <Compass className="h-3.5 w-3.5" /> Plan & Book First Ride <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
           ) : (
             <div className="flex items-end gap-4 h-60 pt-6 pb-2 border-b border-slate-800">
               {data.monthly.map((m) => {
@@ -119,29 +131,39 @@ export const AnalyticsPage: React.FC = () => {
 
         <div className="lg:col-span-5 glass-card rounded-2xl p-5">
           <h2 className="text-base font-bold text-white mb-4">Spend by Vehicle Tier</h2>
-          <div className="space-y-3.5">
-            {data.by_vehicle.map((v) => {
-              const share = Math.round((v.spent / totalVehicleSpend) * 100);
-              return (
-                <div key={v.vehicle_name}>
-                  <div className="flex items-center justify-between text-xs mb-1">
-                    <span className="font-semibold text-slate-200">
-                      {v.vehicle_name} <span className="text-slate-500">({v.trips} rides)</span>
-                    </span>
-                    <span className="font-mono font-bold text-white">
-                      {formatINR(v.spent)} ({share}%)
-                    </span>
+          {data.by_vehicle.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-700/70 bg-slate-900/30 py-10 px-5 text-center">
+              <Wallet className="h-8 w-8 text-amber-300 mb-2 opacity-80" />
+              <div className="text-xs font-semibold text-white">Vehicle breakdown awaits trips</div>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Spend shares across Moto Bike, Auto, EV, and Cars appear after your first completed ride.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3.5">
+              {data.by_vehicle.map((v) => {
+                const share = Math.round((v.spent / totalVehicleSpend) * 100);
+                return (
+                  <div key={v.vehicle_name}>
+                    <div className="flex items-center justify-between text-xs mb-1">
+                      <span className="font-semibold text-slate-200">
+                        {v.vehicle_name} <span className="text-slate-500">({v.trips} rides)</span>
+                      </span>
+                      <span className="font-mono font-bold text-white">
+                        {formatINR(v.spent)} ({share}%)
+                      </span>
+                    </div>
+                    <div className="h-2 rounded bg-slate-900 overflow-hidden">
+                      <div
+                        className="h-full rounded"
+                        style={{ width: `${share}%`, backgroundColor: 'var(--rx-accent)' }}
+                      />
+                    </div>
                   </div>
-                  <div className="h-2 rounded bg-slate-900 overflow-hidden">
-                    <div
-                      className="h-full rounded"
-                      style={{ width: `${share}%`, backgroundColor: 'var(--rx-accent)' }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 

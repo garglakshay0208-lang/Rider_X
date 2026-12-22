@@ -285,7 +285,7 @@ export const RideMap: React.FC<RideMapProps> = ({
           </button>
         ))}
       </div>
-      <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-wrap gap-2">
+      <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-wrap gap-1.5 max-w-[92%]">
         <span className="rounded bg-slate-950/90 px-2 py-1 text-[11px] font-medium text-cyan-300 border border-slate-700">
           P Pickup
         </span>
@@ -294,9 +294,31 @@ export const RideMap: React.FC<RideMapProps> = ({
         </span>
         {drivers.length > 0 && (
           <span className="rounded bg-slate-950/90 px-2 py-1 text-[11px] font-medium text-emerald-300 border border-slate-700">
-            D Drivers
+            C Captains
           </span>
         )}
+        {routes.map((rt) => {
+          const isSel = rt.id === selectedRouteId || (!selectedRouteId && rt.is_ai_recommended);
+          return (
+            <button
+              key={rt.id}
+              type="button"
+              onClick={() => onSelectRoute?.(rt)}
+              className={`pointer-events-auto inline-flex items-center gap-1.5 rounded px-2 py-1 text-[10px] font-semibold border transition ${
+                isSel
+                  ? 'bg-slate-950 text-white border-white/60 shadow'
+                  : 'bg-slate-950/85 text-slate-300 border-slate-700/80 hover:border-slate-500'
+              }`}
+            >
+              <span
+                className="inline-block h-2 w-2 rounded-full shrink-0"
+                style={{ backgroundColor: rt.color || '#06B6D4' }}
+              />
+              <span className="truncate max-w-[115px]">{rt.name.split(' (')[0]}</span>
+              <span className="font-mono text-[10px] opacity-80">{rt.estimated_duration_min}m</span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );

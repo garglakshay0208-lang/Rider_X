@@ -15,6 +15,7 @@ import {
 import { api, formatDateTime, formatINR } from '../api';
 import { RideMap } from '../components/RideMap';
 import { useAuth } from '../context/AuthContext';
+import { getFareDisplay, getRideStatusStyle } from '../lib/rideStatus';
 import { ExpenseAnalytics, Ride, RouteAnalysisResponse } from '../types';
 
 export const DashboardPage: React.FC = () => {
@@ -250,7 +251,18 @@ export const DashboardPage: React.FC = () => {
           </div>
 
           {recentRides.length === 0 ? (
-            <div className="py-10 text-center text-sm text-slate-400">No rides yet. Book your first route-scored ride.</div>
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-700/70 bg-slate-900/30 py-10 px-6 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-amber-400/15 text-amber-300 mb-3">
+                <Compass className="h-6 w-6" />
+              </div>
+              <div className="text-sm font-bold text-white">Your Travel Feed Is Clean</div>
+              <p className="mt-1 max-w-sm text-xs text-slate-400">
+                Compare 4 route corridors on the interactive map above and confirm your first trip to track OTP verification and expenses.
+              </p>
+              <Link to="/book" className="rx-btn-primary mt-4 inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-xs">
+                Book First Smart Ride <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
           ) : (
             <div className="space-y-3">
               {recentRides.map((r) => (
@@ -271,21 +283,11 @@ export const DashboardPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="flex items-center gap-3 self-end sm:self-center">
-                    <span
-                      className={`rounded px-2 py-0.5 text-xs font-medium capitalize ${
-                        r.status === 'completed'
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : r.status === 'cancelled'
-                          ? 'bg-rose-500/15 text-rose-300'
-                          : r.status === 'upcoming'
-                          ? 'bg-amber-500/15 text-amber-300'
-                          : 'bg-cyan-500/15 text-cyan-300'
-                      }`}
-                    >
+                    <span className={`rounded px-2 py-0.5 text-xs font-medium capitalize ${getRideStatusStyle(r.status)}`}>
                       {r.status.replace('_', ' ')}
                     </span>
                     <span className="font-mono text-sm font-bold text-white">
-                      {formatINR(r.final_fare)}
+                      {getFareDisplay(r).main}
                     </span>
                   </div>
                 </div>

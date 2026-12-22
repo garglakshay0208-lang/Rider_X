@@ -1054,7 +1054,7 @@ int main() {
             std::string st = cur[0]["status"].as<std::string>();
             if (st == "completed") return json_res(400, {{"error", "Completed rides cannot be cancelled."}});
 
-            std::string new_pay_status = (cur[0]["payment_status"].as<std::string>() == "paid") ? "refunded" : "pending";
+            std::string new_pay_status = (cur[0]["payment_status"].as<std::string>() == "paid") ? "refunded" : "waived";
             tx.exec(
                 "UPDATE rides SET status = 'cancelled', cancel_reason = $2, final_fare = 0.00, payment_status = $3 WHERE id = $1",
                 pqxx::params{ride_id, reason, new_pay_status}

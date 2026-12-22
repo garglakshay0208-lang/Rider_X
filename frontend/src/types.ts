@@ -50,12 +50,20 @@ export interface SavedLocation {
   category: string;
 }
 
+export interface RoadSegment {
+  name: string;
+  distance_km: number;
+  speed_kmph: number;
+  duration_min: number;
+}
+
 export interface RouteOption {
   id: string;
   name: string;
   route_type: string;
   distance_km: number;
   estimated_duration_min: number;
+  historical_duration_min?: number;
   estimated_fare: number;
   fare_breakdown?: {
     base_fare: number;
@@ -63,6 +71,7 @@ export interface RouteOption {
     time_cost: number;
     congestion_surcharge: number;
   };
+  road_segments?: RoadSegment[];
   traffic_level: 'Smooth' | 'Moderate' | 'Heavy';
   congestion_index?: number;
   delay_risk_pct: number;
@@ -104,8 +113,11 @@ export interface RouteAnalysisResponse {
     };
     model_info?: {
       model_family: string;
+      dataset_source?: string;
+      train_test_split?: string;
       duration_r2: number;
       duration_mae_min: number;
+      duration_rmse_min?: number;
       suitability_r2: number;
     };
     routes: RouteOption[];
@@ -158,12 +170,14 @@ export interface Ride {
   scheduled_at: string | null;
   otp_code: string;
   otp_verified: boolean;
+  otp_expires_at?: string;
+  otp_attempts_left?: number;
   live_progress_pct: number;
   current_lat: number;
   current_lng: number;
   cancel_reason: string;
   payment_timing: 'pre_ride' | 'post_ride';
-  payment_status: 'pending' | 'paid' | 'refunded';
+  payment_status: 'pending' | 'paid' | 'refunded' | 'waived';
   created_at: string;
   started_at: string | null;
   completed_at: string | null;

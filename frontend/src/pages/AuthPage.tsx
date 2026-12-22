@@ -6,6 +6,24 @@ import { PublicNavbar } from '../components/PublicNavbar';
 import { api } from '../api';
 import { VehicleCategory } from '../types';
 
+function getPasswordStrength(pw: string): {
+  score: number;
+  label: string;
+  barClass: string;
+  hint: string;
+} {
+  if (!pw) return { score: 0, label: '', barClass: 'bg-slate-700', hint: '' };
+  let score = 0;
+  if (pw.length >= 6) score += 1;
+  if (pw.length >= 8) score += 1;
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score += 1;
+  if (/\d/.test(pw) || /[^A-Za-z0-9]/.test(pw)) score += 1;
+  if (score <= 1) return { score: 1, label: 'Weak', barClass: 'bg-rose-500', hint: 'Use 8+ chars with numbers or mixed case' };
+  if (score === 2) return { score: 2, label: 'Fair', barClass: 'bg-amber-400', hint: 'Add uppercase letters or a symbol for stronger security' };
+  if (score === 3) return { score: 3, label: 'Good', barClass: 'bg-cyan-400', hint: 'Good strength' };
+  return { score: 4, label: 'Strong', barClass: 'bg-emerald-400', hint: 'Strong password' };
+}
+
 export const AuthPage: React.FC = () => {
   const { login, register, setSession } = useAuth();
   const navigate = useNavigate();
@@ -54,6 +72,17 @@ export const AuthPage: React.FC = () => {
     setError('');
     setErrorCode('');
     setInfoMsg('');
+    if (mode === 'register') {
+      const digits = phone.replace(/\D/g, '');
+      if (digits.length < 10) {
+        setError('Please enter a valid 10-digit mobile number.');
+        return;
+      }
+      if (password.length < 6) {
+        setError('Password must be at least 6 characters long.');
+        return;
+      }
+    }
     setSubmitting(true);
     try {
       if (mode === 'login') {
@@ -505,6 +534,27 @@ export const AuthPage: React.FC = () => {
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
+                  {mode === 'register' && password.length > 0 && (() => {
+                    const st = getPasswordStrength(password);
+                    return (
+                      <div className="mt-2 space-y-1">
+                        <div className="grid grid-cols-4 gap-1">
+                          {[1, 2, 3, 4].map((n) => (
+                            <div
+                              key={n}
+                              className={`h-1 rounded-full transition-colors ${
+                                n <= st.score ? st.barClass : 'bg-slate-800'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] opacity-75">
+                          <span>Strength: <strong>{st.label}</strong></span>
+                          <span>{st.hint}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {mode === 'register' && role === 'driver' && (

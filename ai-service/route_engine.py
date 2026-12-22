@@ -178,34 +178,62 @@ def analyze_routes(
     pred_durations = DUR_MODEL.predict(X_df)
     pred_suitability = SUIT_MODEL.predict(X_df)
 
-    # Vehicle speed adjustment factor (bikes filter through congestion; rickshaws are slower on highways)
+    # Vehicle speed bounds (two-wheelers cannot sustain 80+ km/h intercity; rickshaws capped lower)
     vehicle_time_mult = 1.0
+    max_legal_kmph = 80.0 if direct_km > 35.0 else 56.0
     if vehicle_group == "two_wheeler":
-        vehicle_time_mult = 0.84
+        vehicle_time_mult = 0.90 if direct_km <= 35.0 else 1.08
+        max_legal_kmph = 58.0
     elif vehicle_group == "three_wheeler":
-        vehicle_time_mult = 1.16
+        vehicle_time_mult = 1.24
+        max_legal_kmph = 40.0
 
+    # Compute segment-level physics + historical baseline alongside ML ETA
     analyzed: list[dict[str, Any]] = []
     for idx, c in enumerate(candidates):
         dist_km = float(rows[idx]["distance_km"])
-        raw_dur = float(pred_durations[idx]) * vehicle_time_mult
-        if vehicle_group == "two_wheeler" and c["congestion"] > 0.6:
-            raw_dur *= 0.88  # Bikes cut through heavy traffic better
+        congestion_idx = float(c["congestion"])
+        hw_ratio = float(c["highway_ratio"])
+        sig_density = float(c["signal_density"])
+
+        # Segment breakdown: urban pickup approach + core trunk/highway + dropoff approach
+        seg_pickup_km = round(min(4.5, dist_km * 0.16), 2)
+        seg_drop_km = round(min(4.5, dist_km * 0.16), 2)
+        seg_trunk_km = round(max(0.2, dist_km - seg_pickup_km - seg_drop_km), 2)
+
+        urban_speed = max(14.0, (28.0 if vehicle_group != "three_wheeler" else 22.0) * (1.0 - 0.35 * congestion_idx))
+        trunk_base = 30.0 + 48.0 * hw_ratio
+        trunk_speed = min(max_legal_kmph, max(16.0, trunk_base * (1.0 - 0.40 * congestion_idx)))
+
+        seg_pickup_min = round((seg_pickup_km / urban_speed) * 60.0 + sig_density * 0.8, 1)
+        seg_trunk_min = round((seg_trunk_km / trunk_speed) * 60.0 * (1.0 + (c["historical_delay"] - 1.0) * 0.35), 1)
+        seg_drop_min = round((seg_drop_km / urban_speed) * 60.0 + sig_density * 0.7, 1)
+        physics_min = (seg_pickup_min + seg_trunk_min + seg_drop_min) * vehicle_time_mult
+
+        # Use GBR model within trained urban/regional distribution, smoothly blended with segment physics
+        ml_dur = float(pred_durations[idx]) * vehicle_time_mult
+        if dist_km <= 45.0:
+            raw_dur = 0.55 * ml_dur + 0.45 * physics_min
+        else:
+            raw_dur = physics_min
+
+        # Hard sanity guard: average speed can never exceed legal corridor cap
+        min_plausible_min = (dist_km / max_legal_kmph) * 60.0
+        raw_dur = max(raw_dur, min_plausible_min)
 
         est_min = max(4, int(round(raw_dur)))
-        congestion_idx = float(c["congestion"])
+        hist_min = max(est_min, int(round(raw_dur * (1.0 + 0.14 * congestion_idx))))
 
-        # Dynamic fare includes base + distance + predicted time + congestion idle surcharge
-        congestion_surcharge = round(max(0.0, (congestion_idx - 0.50) * 45.0) * (1.0 + dist_km * 0.04), 2)
+        # Exact itemized fare = base_fare + distance_cost + time_cost + congestion_surcharge
         dist_cost = round(dist_km * per_km_rate, 2)
         time_cost = round(est_min * per_min_rate, 2)
+        congestion_surcharge = round(max(0.0, (congestion_idx - 0.45) * 32.0) * (1.0 + min(dist_km, 60.0) * 0.02), 2)
         est_fare = round(base_fare + dist_cost + time_cost + congestion_surcharge, 2)
 
-        # Blend ML suitability with fare efficiency so AI picks best holistic option
+        # Multi-objective suitability (balances predicted time, congestion, reliability & fare — not just raw tree output)
         suit_ml = float(np.clip(pred_suitability[idx], 10.0, 99.0))
-        if vehicle_group == "two_wheeler":
-            # Bikes tolerate congestion better, give slight bump to shorter path but still value expressway
-            suit_ml += 4.0 if c["id"] == "route_shortest" else 0.0
+        if vehicle_group == "two_wheeler" and c["id"] == "route_shortest":
+            suit_ml += 3.5
 
         polyline = _generate_curved_polyline(
             pickup_lat,
@@ -223,6 +251,7 @@ def analyze_routes(
                 "route_type": c["route_type"],
                 "distance_km": dist_km,
                 "estimated_duration_min": est_min,
+                "historical_duration_min": hist_min,
                 "estimated_fare": est_fare,
                 "fare_breakdown": {
                     "base_fare": round(base_fare, 2),
@@ -230,11 +259,16 @@ def analyze_routes(
                     "time_cost": time_cost,
                     "congestion_surcharge": congestion_surcharge,
                 },
+                "road_segments": [
+                    {"name": "Pickup Urban Access", "distance_km": seg_pickup_km, "speed_kmph": round(urban_speed, 1), "duration_min": seg_pickup_min},
+                    {"name": "Primary Trunk / Highway", "distance_km": seg_trunk_km, "speed_kmph": round(trunk_speed, 1), "duration_min": seg_trunk_min},
+                    {"name": "Destination Approach", "distance_km": seg_drop_km, "speed_kmph": round(urban_speed, 1), "duration_min": seg_drop_min},
+                ],
                 "traffic_level": _traffic_label(congestion_idx),
                 "congestion_index": round(congestion_idx, 2),
                 "delay_risk_pct": int(round(min(92, congestion_idx * 75 + (c["historical_delay"] - 1.0) * 40))),
                 "ai_score": round(suit_ml, 1),
-                "ai_confidence": round(min(98.5, 86.0 + (1.0 - congestion_idx) * 11.0), 1),
+                "ai_confidence": round(min(96.0, 82.0 + (1.0 - congestion_idx) * 12.0), 1),
                 "avg_speed_kmph": round((dist_km / max(est_min, 1)) * 60.0, 1),
                 "is_shortest_distance": False,
                 "is_ai_recommended": False,
@@ -245,11 +279,17 @@ def analyze_routes(
             }
         )
 
-    # Identify shortest distance route & highest AI suitability route
+    # Identify shortest distance route & holistic best route (never pick purely on arbitrary tree score if much slower)
     shortest = min(analyzed, key=lambda r: r["distance_km"])
     shortest["is_shortest_distance"] = True
 
-    best = max(analyzed, key=lambda r: r["ai_score"])
+    def composite_rank(r: dict[str, Any]) -> float:
+        dur_penalty = (r["estimated_duration_min"] / max(1, shortest["estimated_duration_min"])) * 35.0
+        cong_penalty = r["congestion_index"] * 28.0
+        fare_penalty = (r["estimated_fare"] / max(1.0, shortest["estimated_fare"])) * 12.0
+        return r["ai_score"] - dur_penalty - cong_penalty - fare_penalty
+
+    best = max(analyzed, key=composite_rank)
     best["is_ai_recommended"] = True
     best["route_type"] = "ai_recommended"
 

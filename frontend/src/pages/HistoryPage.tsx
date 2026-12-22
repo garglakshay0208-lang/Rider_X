@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Download, History, Search, Star } from 'lucide-react';
-import { api, formatDateTime, formatINR } from '../api';
+import { Link } from 'react-router-dom';
+import { api, formatDateTime } from '../api';
+import { getFareDisplay, getPaymentDisplay, getRideStatusStyle } from '../lib/rideStatus';
 import { Ride } from '../types';
 
 export const HistoryPage: React.FC = () => {
@@ -123,52 +125,62 @@ export const HistoryPage: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filtered.map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-900/40 transition">
-                    <td className="px-4 py-3.5 font-mono font-bold text-cyan-300">{r.booking_code}</td>
-                    <td className="px-4 py-3.5">
-                      <div className="font-semibold text-white">{r.pickup_name}</div>
-                      <div className="text-slate-400">→ {r.drop_name}</div>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <div className="text-slate-200 font-medium">{r.selected_route_name}</div>
-                      <div className="text-slate-400">{r.vehicle_name}</div>
-                    </td>
-                    <td className="px-4 py-3.5 font-mono text-slate-200">{r.distance_km} km</td>
-                    <td className="px-4 py-3.5 font-mono font-bold text-emerald-400">
-                      {formatINR(r.final_fare)}
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <div className="uppercase font-semibold text-slate-200">
-                        {r.payment_method || r.payment_status} ({r.payment_timing.replace('_', '-')})
-                      </div>
-                      <div className="text-slate-400">{formatDateTime(r.paid_at || r.created_at)}</div>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span
-                        className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold capitalize ${
-                          r.status === 'completed'
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : r.status === 'cancelled'
-                            ? 'bg-rose-500/20 text-rose-300'
-                            : 'bg-cyan-500/20 text-cyan-300'
-                        }`}
-                      >
-                        {r.status.replace('_', ' ')}
-                      </span>
-                      {r.rating_stars && (
-                        <div className="mt-1 flex items-center gap-0.5 text-amber-400">
+                filtered.map((r) => {
+                  const payInfo = getPaymentDisplay(r);
+                  const fareInfo = getFareDisplay(r);
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-900/40 transition">
+                      <td className="px-4 py-3.5 font-mono font-bold text-cyan-300">{r.booking_code}</td>
+                      <td className="px-4 py-3.5">
+                        <div className="font-semibold text-white">{r.pickup_name}</div>
+                        <div className="text-slate-400">→ {r.drop_name}</div>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="text-slate-200 font-medium">{r.selected_route_name}</div>
+                        <div className="text-slate-400">{r.vehicle_name}</div>
+                      </td>
+                      <td className="px-4 py-3.5 font-mono text-slate-200">{r.distance_km} km</td>
+                      <td className="px-4 py-3.5">
+                        <div
+                          className={`font-mono font-bold ${
+                            r.status === 'cancelled' ? 'text-slate-400' : 'text-emerald-400'
+                          }`}
+                        >
+                          {fareInfo.main}
+                        </div>
+                        {fareInfo.sub && <div className="text-[10px] text-slate-500">{fareInfo.sub}</div>}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <span className={`inline-block rounded px-2 py-0.5 text-[10px] font-semibold ${payInfo.badgeClass}`}>
+                          {payInfo.label}
+                        </span>
+                        <div className="mt-1 text-slate-400">{formatDateTime(r.paid_at || r.created_at)}</div>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <span className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold capitalize ${getRideStatusStyle(r.status)}`}>
+                          {r.status.replace('_', ' ')}
+                        </span>
+                        {r.rating_stars && (
+                          <div className="mt-1 flex items-center gap-0.5 text-amber-400">
                           <Star className="h-3 w-3 fill-current" />
                           <span>{r.rating_stars}</span>
                         </div>
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+        {!loading && filtered.length === 0 && (
+          <div className="px-4 pb-8 pt-2 text-center">
+            <Link to="/book" className="rx-btn-primary inline-flex items-center gap-2 rounded-md px-4 py-2 text-xs">
+              Book a Smart Ride
+            </Link>
+          </div>
+        )}
       </div>
     </div>
   );

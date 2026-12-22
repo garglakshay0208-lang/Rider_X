@@ -11,10 +11,13 @@ import {
 } from 'lucide-react';
 import { api, formatDateTime, formatINR } from '../api';
 import { RideMap } from '../components/RideMap';
+import { useAuth } from '../context/AuthContext';
 import { getVehicleMedia } from '../lib/vehicleMedia';
+import { getFareDisplay, getPaymentDisplay, getRideStatusStyle } from '../lib/rideStatus';
 import { Ride } from '../types';
 
 export const RidesPage: React.FC = () => {
+  const { user } = useAuth();
   const [tab, setTab] = useState<'all' | 'active' | 'upcoming' | 'completed' | 'cancelled'>('all');
   const [rides, setRides] = useState<Ride[]>([]);
   const [selected, setSelected] = useState<Ride | null>(null);
@@ -22,6 +25,7 @@ export const RidesPage: React.FC = () => {
 
   // OTP state
   const [otpInput, setOtpInput] = useState('');
+  const [showDriverSim, setShowDriverSim] = useState(false);
   // Payment state
   const [payMethod, setPayMethod] = useState<'upi' | 'cash'>('upi');
   const [upiId, setUpiId] = useState('');
@@ -89,12 +93,16 @@ export const RidesPage: React.FC = () => {
   const handleVerifyOtp = async () => {
     if (!selected) return;
     try {
-      const res = await api.post(`/rides/${selected.id}/verify-otp`, { otp: otpInput.trim() });
+      const res = await api.post(`/rides/${selected.id}/verify-otp`, {
+        otp: otpInput.trim(),
+        demo_driver_simulation: user?.role === 'passenger',
+      });
       const updated: Ride = res.data.ride;
       setSelected(updated);
       setRides((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
       setOtpInput('');
-      notify('OTP verified! Journey has officially started.');
+      setShowDriverSim(false);
+      notify('OTP verified by driver console! Journey has officially started.');
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.error || 'OTP verification failed.');
     }
@@ -247,15 +255,7 @@ export const RidesPage: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-xs font-bold text-cyan-300">{r.booking_code}</span>
                     <span
-                      className={`rounded px-2 py-0.5 text-[11px] font-semibold capitalize ${
-                        r.status === 'completed'
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : r.status === 'cancelled'
-                          ? 'bg-rose-500/20 text-rose-300'
-                          : r.status === 'upcoming'
-                          ? 'bg-amber-500/20 text-amber-300'
-                          : 'bg-cyan-500/20 text-cyan-300'
-                      }`}
+                      className={`rounded px-2 py-0.5 text-[11px] font-semibold capitalize ${getRideStatusStyle(r.status)}`}
                     >
                       {r.status.replace('_', ' ')}
                     </span>
@@ -270,7 +270,9 @@ export const RidesPage: React.FC = () => {
                     <span className="text-slate-400">
                       {r.scheduled_at ? `Sched: ${formatDateTime(r.scheduled_at)}` : formatDateTime(r.created_at)}
                     </span>
-                    <span className="font-mono font-bold text-white">{formatINR(r.final_fare)}</span>
+                    <span className={`font-mono font-bold ${r.status === 'cancelled' ? 'text-slate-400' : 'text-white'}`}>
+                      {getFareDisplay(r).main}
+                    </span>
                   </div>
                 </button>
               );
@@ -343,8 +345,12 @@ export const RidesPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className="font-mono text-xl font-extrabold text-emerald-400">
-                      {formatINR(selected.final_fare)}
+                    <div
+                      className={`font-mono text-xl font-extrabold ${
+                        selected.status === 'cancelled' ? 'text-slate-400' : 'text-emerald-400'
+                      }`}
+                    >
+                      {getFareDisplay(selected).main}
                     </div>
                     <div className="text-[11px] text-slate-400">
                       {selected.distance_km} km • {selected.estimated_duration_min} min
@@ -368,40 +374,91 @@ export const RidesPage: React.FC = () => {
                         <Phone className="h-3.5 w-3.5 text-emerald-400" />
                         {selected.driver_phone}
                       </span>
-                      <div className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-center">
-                        <div className="text-[11px] text-cyan-300">Start OTP</div>
-                        <div className="font-mono text-base font-bold text-white">{selected.otp_code}</div>
-                      </div>
+                      {user?.role !== 'driver' && selected.status !== 'cancelled' && (
+                        <div className="rounded-md border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-center">
+                          <div className="text-[10px] font-semibold text-cyan-300 uppercase tracking-wide">
+                            Your Private PIN
+                          </div>
+                          <div className="font-mono text-base font-bold text-white">{selected.otp_code}</div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
 
-                {/* OTP Verification Gate */}
+                {/* OTP Verification Flow (Separated: Passenger shares PIN -> Driver submits on /driver) */}
                 {!selected.otp_verified && !['completed', 'cancelled'].includes(selected.status) && (
                   <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-2.5">
-                    <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
-                      <KeyRound className="h-4 w-4" />
-                      OTP Verification Required Before Ride Starts
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+                        <KeyRound className="h-4 w-4" />
+                        {user?.role === 'driver' || user?.role === 'admin'
+                          ? 'Driver Boarding Verification (Ask Passenger for 4-Digit PIN)'
+                          : 'Share Private Boarding PIN With Your Driver'}
+                      </div>
+                      <span className="text-[10px] font-mono text-amber-200/80">
+                        Attempts left: {selected.otp_attempts_left ?? 5} · 15m TTL
+                      </span>
                     </div>
-                    <p className="text-xs text-slate-300">
-                      Share OTP <strong className="font-mono text-white">{selected.otp_code}</strong> with your driver (or verify below to simulate driver boarding check).
-                    </p>
-                    <div className="flex gap-2">
-                      <input
-                        value={otpInput}
-                        onChange={(e) => setOtpInput(e.target.value)}
-                        placeholder={`Enter ${selected.otp_code}`}
-                        maxLength={4}
-                        className="w-36 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm font-bold text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleVerifyOtp}
-                        className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 transition"
-                      >
-                        Verify OTP & Start Ride
-                      </button>
-                    </div>
+
+                    {user?.role === 'driver' || user?.role === 'admin' ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          value={otpInput}
+                          onChange={(e) => setOtpInput(e.target.value)}
+                          placeholder="4-digit PIN"
+                          maxLength={4}
+                          className="w-36 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm font-bold text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleVerifyOtp}
+                          className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 transition"
+                        >
+                          Verify Passenger PIN & Start
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <p className="text-xs text-slate-300">
+                          Read your private PIN <strong className="font-mono text-white">{selected.otp_code}</strong> to your driver at pickup. Your driver submits it from their Driver Console (`/driver`) to start the trip.
+                        </p>
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setShowDriverSim((v) => !v)}
+                            className="text-[11px] font-semibold text-amber-300 underline hover:text-amber-200"
+                          >
+                            {showDriverSim
+                              ? 'Hide Demo Mode: Driver App Simulator'
+                              : 'Testing single-account? Open Demo Driver PIN Simulator'}
+                          </button>
+                          {showDriverSim && (
+                            <div className="mt-2 rounded-lg border border-amber-500/30 bg-slate-950/60 p-3 space-y-2">
+                              <div className="text-[10px] uppercase tracking-wider font-semibold text-amber-300">
+                                Demo Simulation Only (Driver Console Action)
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                <input
+                                  value={otpInput}
+                                  onChange={(e) => setOtpInput(e.target.value)}
+                                  placeholder="Enter passenger PIN"
+                                  maxLength={4}
+                                  className="w-36 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs font-bold text-white"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={handleVerifyOtp}
+                                  className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 transition"
+                                >
+                                  Simulate Driver Verify
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -446,6 +503,21 @@ export const RidesPage: React.FC = () => {
                         <CheckCircle2 className="h-4 w-4" /> Complete Journey
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {/* Cancelled State Banner (Payment cleanly Waived or Refunded) */}
+                {selected.status === 'cancelled' && (
+                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-rose-300">Booking Cancelled</div>
+                      <div className="text-xs text-slate-300 mt-0.5">
+                        Reason: {selected.cancel_reason || 'Cancelled by user'}
+                      </div>
+                    </div>
+                    <span className={`rounded px-2.5 py-1 text-[11px] font-semibold ${getPaymentDisplay(selected).badgeClass}`}>
+                      {getPaymentDisplay(selected).label}
+                    </span>
                   </div>
                 )}
 

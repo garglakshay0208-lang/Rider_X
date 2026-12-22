@@ -208,18 +208,87 @@ export const HomePage: React.FC = () => {
           />
 
           {preview && (
-            <div className="glass-card rounded-lg p-4 space-y-2">
+            <div className="glass-card rounded-lg p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold rx-accent-text">
-                  Recommended corridor
+                  All {preview.route_analysis.routes.length} Analyzed Corridors (Click to Switch)
                 </span>
                 {selectedRoute && (
-                  <span className="font-mono text-sm font-semibold">
-                    {selectedRoute.distance_km} km · {selectedRoute.estimated_duration_min} min ·{' '}
+                  <span className="font-mono text-xs sm:text-sm font-semibold">
+                    {selectedRoute.distance_km} km · {selectedRoute.estimated_duration_min} min (
+                    {selectedRoute.avg_speed_kmph} km/h) ·{' '}
                     <span className="rx-accent-text">{formatINR(selectedRoute.estimated_fare)}</span>
                   </span>
                 )}
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {preview.route_analysis.routes.map((rt) => {
+                  const isSel = selectedRoute?.id === rt.id;
+                  return (
+                    <button
+                      key={rt.id}
+                      type="button"
+                      onClick={() => setSelectedRoute(rt)}
+                      className={`text-left rounded-md border p-2.5 transition-all ${
+                        isSel
+                          ? 'border-cyan-400 bg-cyan-500/10 ring-1 ring-cyan-400/50'
+                          : 'border-slate-700/40 hover:border-slate-500/60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold truncate">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: rt.color }}
+                          />
+                          <span className="truncate">{rt.name}</span>
+                        </span>
+                        <span className="font-mono text-xs font-bold rx-accent-text shrink-0">
+                          {formatINR(rt.estimated_fare)}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[11px] opacity-75">
+                        <span>
+                          {rt.distance_km} km · {rt.estimated_duration_min} min · {rt.traffic_level}
+                        </span>
+                        <div className="flex gap-1">
+                          {rt.is_ai_recommended && (
+                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                              AI Best
+                            </span>
+                          )}
+                          {rt.is_shortest_distance && (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                              Shortest
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedRoute?.fare_breakdown && (
+                <div
+                  className="rounded-md border px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 opacity-90"
+                  style={{ borderColor: 'var(--rx-border-subtle)' }}
+                >
+                  <span>
+                    Fare Breakdown: Base {formatINR(selectedRoute.fare_breakdown.base_fare)} + Distance{' '}
+                    {formatINR(selectedRoute.fare_breakdown.distance_cost)} + Time{' '}
+                    {formatINR(selectedRoute.fare_breakdown.time_cost)}
+                    {selectedRoute.fare_breakdown.congestion_surcharge > 0
+                      ? ` + Congestion ${formatINR(selectedRoute.fare_breakdown.congestion_surcharge)}`
+                      : ''}
+                  </span>
+                  <span className="font-mono font-bold rx-accent-text">
+                    = {formatINR(selectedRoute.estimated_fare)}
+                  </span>
+                </div>
+              )}
+
               <p className="text-xs opacity-80 leading-relaxed">{preview.route_analysis.ai_summary}</p>
             </div>
           )}

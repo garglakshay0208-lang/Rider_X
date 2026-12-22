@@ -453,8 +453,8 @@ export const BookRidePage: React.FC = () => {
                   <Sparkles className="h-4 w-4" /> Multi-Route Verdict
                 </span>
                 {analysis.route_analysis.model_info && (
-                  <span className="rounded bg-slate-900 px-2 py-0.5 text-[11px] font-mono text-emerald-300 border border-slate-700">
-                    ML R² = {analysis.route_analysis.model_info.suitability_r2}
+                  <span className="rounded bg-slate-900 px-2.5 py-0.5 text-[11px] font-mono text-emerald-300 border border-slate-700">
+                    Offline Holdout MAE: {analysis.route_analysis.model_info.duration_mae_min} min
                   </span>
                 )}
               </div>
@@ -467,7 +467,7 @@ export const BookRidePage: React.FC = () => {
           {/* 3. Alternative Routes Comparison Grid */}
           <div className="glass-card rounded-lg p-5">
             <h2 className="text-base font-bold text-slate-200 mb-3">
-              3. Alternative Routes Comparison
+              3. Alternative Routes Comparison (4 Corridors)
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {(analysis?.route_analysis.routes || []).map((route) => {
@@ -477,9 +477,11 @@ export const BookRidePage: React.FC = () => {
                     key={route.id}
                     type="button"
                     onClick={() => setSelectedRoute(route)}
-                    className={`text-left rounded-lg border p-4 transition-colors ${
+                    className={`text-left rounded-lg border p-4 transition-all ${
                       isSel
-                        ? 'rx-accent-pill'
+                        ? 'border-cyan-400 bg-cyan-500/10 ring-1 ring-cyan-400/60'
+                        : route.is_ai_recommended
+                        ? 'border-emerald-500/45 bg-emerald-500/5 hover:border-emerald-400'
                         : 'border-slate-800 bg-slate-900/50 hover:border-slate-700'
                     }`}
                   >
@@ -487,14 +489,19 @@ export const BookRidePage: React.FC = () => {
                       <div>
                         <div className="flex items-center gap-2">
                           <span
-                            className="h-2.5 w-2.5 rounded-sm"
+                            className="h-2.5 w-2.5 rounded-sm shrink-0"
                             style={{ backgroundColor: route.color }}
                           />
                           <span className="text-sm font-bold text-white">{route.name}</span>
                         </div>
                         <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {isSel && (
+                            <span className="inline-flex items-center gap-1 rounded bg-cyan-500/20 px-2 py-0.5 text-[11px] font-bold text-cyan-200 border border-cyan-400/40">
+                              <Check className="h-3 w-3" /> Selected
+                            </span>
+                          )}
                           {route.is_ai_recommended && (
-                            <span className="rounded rx-accent-pill px-2 py-0.5 text-[11px] font-semibold">
+                            <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 border border-emerald-500/35">
                               AI Recommended
                             </span>
                           )}
@@ -516,12 +523,12 @@ export const BookRidePage: React.FC = () => {
                           </span>
                         </div>
                       </div>
-                      <div className="text-right">
+                      <div className="text-right shrink-0">
                         <div className="font-mono text-lg font-extrabold text-white">
                           {formatINR(route.estimated_fare)}
                         </div>
                         <div className="text-[11px] font-mono text-cyan-300">
-                          AI Score {route.ai_score}/100
+                          Reliability {route.ai_confidence}%
                         </div>
                       </div>
                     </div>
@@ -534,20 +541,30 @@ export const BookRidePage: React.FC = () => {
                         </div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-slate-400">Est. Time</div>
+                        <div className="text-[10px] text-slate-400">Live vs Hist</div>
                         <div className="font-mono text-xs font-bold text-emerald-300">
-                          {route.estimated_duration_min} min
+                          {route.estimated_duration_min}m
+                          {route.historical_duration_min ? ` / ${route.historical_duration_min}m` : ''}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-slate-400">Delay Risk</div>
+                        <div className="text-[10px] text-slate-400">Avg Pace</div>
                         <div className="font-mono text-xs font-bold text-amber-300">
-                          {route.delay_risk_pct}%
+                          {route.avg_speed_kmph ?? Math.round((route.distance_km / route.estimated_duration_min) * 60)} km/h
                         </div>
                       </div>
                     </div>
 
-                    <p className="mt-2.5 text-[11px] text-slate-400 leading-relaxed">
+                    {route.fare_breakdown && (
+                      <div className="mt-2.5 rounded-lg border border-slate-800/70 bg-slate-950/50 px-2.5 py-2 text-[10px] text-slate-300 flex flex-wrap justify-between gap-1 font-mono">
+                        <span>Base {formatINR(route.fare_breakdown.base_fare)}</span>
+                        <span>+ Dist {formatINR(route.fare_breakdown.distance_cost)}</span>
+                        <span>+ Time {formatINR(route.fare_breakdown.time_cost)}</span>
+                        <span>+ Traffic {formatINR(route.fare_breakdown.congestion_surcharge)}</span>
+                      </div>
+                    )}
+
+                    <p className="mt-2 text-[11px] text-slate-400 leading-relaxed">
                       {route.ai_explanation}
                     </p>
                   </button>
