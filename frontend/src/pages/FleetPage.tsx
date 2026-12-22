@@ -4,6 +4,7 @@ import { ArrowRight } from 'lucide-react';
 import { api, formatINR } from '../api';
 import { PublicNavbar } from '../components/PublicNavbar';
 import { PublicFooter } from '../components/PublicFooter';
+import { VehicleVisual } from '../components/VehicleVisual';
 import { VehicleCategory } from '../types';
 
 export const FleetPage: React.FC = () => {
@@ -51,8 +52,9 @@ export const FleetPage: React.FC = () => {
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {list.map((v) => (
-            <div key={v.id} className="glass-card rounded-lg p-5 flex flex-col justify-between space-y-4">
+            <div key={v.id} className="group glass-card rounded-lg p-5 flex flex-col justify-between space-y-4">
               <div className="space-y-3">
+                <VehicleVisual slug={v.slug} name={v.name} heightClass="h-44" />
                 <div className="flex items-baseline justify-between gap-2">
                   <h2 className="font-bold text-lg">{v.name}</h2>
                   <span className="font-mono text-xs rx-accent-text font-semibold">

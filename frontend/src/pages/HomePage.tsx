@@ -7,6 +7,8 @@ import { PublicNavbar } from '../components/PublicNavbar';
 import { PublicFooter } from '../components/PublicFooter';
 import { RideMap } from '../components/RideMap';
 import { LocationInput } from '../components/LocationInput';
+import { VehicleVisual } from '../components/VehicleVisual';
+import { getVehicleMedia } from '../lib/vehicleMedia';
 import { RouteAnalysisResponse, RouteOption, SavedLocation, VehicleCategory } from '../types';
 
 export const HomePage: React.FC = () => {
@@ -147,7 +149,7 @@ export const HomePage: React.FC = () => {
 
             {/* Vehicle Selector */}
             <div className="flex flex-wrap gap-1.5">
-              {vehicles.slice(0, 6).map((v) => (
+              {vehicles.map((v) => (
                 <button
                   key={v.id}
                   type="button"
@@ -155,12 +157,17 @@ export const HomePage: React.FC = () => {
                     setSelectedVehicleId(v.id);
                     runPreview(v.id, pickup, drop);
                   }}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium border transition-colors ${
-                    selectedVehicleId === v.id ? 'rx-accent-pill font-semibold' : 'opacity-75 hover:opacity-100'
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium border transition-colors ${
+                    selectedVehicleId === v.id ? 'rx-accent-pill font-semibold' : 'opacity-80 hover:opacity-100'
                   }`}
                   style={selectedVehicleId !== v.id ? { borderColor: 'var(--rx-border-subtle)' } : undefined}
                 >
-                  {v.name} ({v.seating_capacity}S)
+                  <img
+                    src={getVehicleMedia(v.slug).image}
+                    alt={v.name}
+                    className="h-5 w-7 rounded bg-white object-contain p-0.5 border border-slate-200"
+                  />
+                  <span>{v.name} ({v.seating_capacity}S)</span>
                 </button>
               ))}
             </div>
@@ -279,8 +286,9 @@ export const HomePage: React.FC = () => {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {vehicles.map((v) => (
-            <div key={v.id} className="glass-card rounded-lg p-5 flex flex-col justify-between space-y-3">
-              <div>
+            <div key={v.id} className="group glass-card rounded-lg p-5 flex flex-col justify-between space-y-3">
+              <div className="space-y-3">
+                <VehicleVisual slug={v.slug} name={v.name} heightClass="h-40" />
                 <div className="flex items-baseline justify-between gap-2">
                   <h3 className="font-bold text-base">{v.name}</h3>
                   <span className="font-mono text-xs opacity-75">{v.seating_capacity} seats</span>

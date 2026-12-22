@@ -16,6 +16,7 @@ import {
 import { api, formatINR } from '../api';
 import { RideMap } from '../components/RideMap';
 import { LocationInput } from '../components/LocationInput';
+import { VehicleVisual } from '../components/VehicleVisual';
 import {
   RankedDriver,
   RouteAnalysisResponse,
@@ -251,42 +252,43 @@ export const BookRidePage: React.FC = () => {
                 key={v.id}
                 type="button"
                 onClick={() => setSelectedVehicle(v)}
-                className={`text-left rounded-lg border p-3.5 transition-colors ${
+                className={`group text-left rounded-lg border p-3 transition-colors space-y-2.5 ${
                   active
                     ? 'rx-accent-pill'
-                    : 'border-slate-800/90 bg-slate-900/50 hover:border-slate-700'
+                    : 'border-slate-700/80 bg-slate-800/40 hover:border-cyan-400/50'
                 }`}
               >
-                <div className="flex items-center justify-between">
+                <VehicleVisual slug={v.slug} name={v.name} heightClass="h-28" compact />
+                <div className="flex items-center justify-between gap-1">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
                     {v.category_group === 'two_wheeler' ? (
-                      <Bike className="h-4 w-4 rx-accent-text" />
+                      <Bike className="h-3.5 w-3.5 rx-accent-text shrink-0" />
                     ) : (
-                      <Car className="h-4 w-4 text-emerald-400" />
+                      <Car className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                     )}
                     {v.name}
                   </span>
-                  <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-200">
+                  <span className="rounded bg-sky-500/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-200 shrink-0">
                     <Users className="inline h-3 w-3 mr-0.5" />
                     {v.seating_capacity}S
                   </span>
                 </div>
-                <div className="mt-2 text-[11px] text-slate-400 line-clamp-2">{v.description}</div>
-                <div className="mt-3 flex flex-wrap gap-1.5 text-[10px] text-slate-300">
-                  <span className="rounded bg-slate-950/70 px-1.5 py-0.5">
+                <div className="text-[11px] text-slate-300 line-clamp-2">{v.description}</div>
+                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                  <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-cyan-200">
                     {v.ac_available ? 'AC Cabin' : 'Open-Air'}
                   </span>
-                  <span className="rounded bg-slate-950/70 px-1.5 py-0.5">
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-200">
                     <Fuel className="inline h-2.5 w-2.5 mr-0.5" />
                     {v.fuel_type}
                   </span>
-                  <span className="rounded bg-slate-950/70 px-1.5 py-0.5">
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-200">
                     <Luggage className="inline h-2.5 w-2.5 mr-0.5" />
                     {v.luggage_capacity}
                   </span>
                 </div>
-                <div className="mt-3 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
-                  <span className="text-slate-400">Base {formatINR(v.base_fare)}</span>
+                <div className="pt-2 border-t border-slate-700/60 flex items-center justify-between text-[11px]">
+                  <span className="text-slate-300">Base {formatINR(v.base_fare)}</span>
                   <span className="font-mono font-bold text-emerald-400">
                     {formatINR(v.per_km_rate)}/km
                   </span>

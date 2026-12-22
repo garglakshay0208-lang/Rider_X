@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api, formatDateTime, formatINR } from '../api';
 import { RideMap } from '../components/RideMap';
+import { getVehicleMedia } from '../lib/vehicleMedia';
 import { Ride } from '../types';
 
 export const RidesPage: React.FC = () => {
@@ -325,14 +326,21 @@ export const RidesPage: React.FC = () => {
               {/* Ride Telemetry & Driver Info */}
               <div className="glass-card rounded-2xl p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="text-xs text-slate-400">
-                      Booking <span className="font-mono text-cyan-300 font-bold">{selected.booking_code}</span> •{' '}
-                      {selected.vehicle_name}
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={getVehicleMedia(selected.vehicle_slug).image}
+                      alt={selected.vehicle_name}
+                      className="h-14 w-20 rounded-lg border border-slate-200 bg-white object-contain p-1 shrink-0"
+                    />
+                    <div>
+                      <div className="text-xs text-slate-400">
+                        Booking <span className="font-mono text-cyan-300 font-bold">{selected.booking_code}</span> •{' '}
+                        {selected.vehicle_name}
+                      </div>
+                      <h2 className="text-lg font-extrabold text-white mt-0.5">
+                        {selected.pickup_name} → {selected.drop_name}
+                      </h2>
                     </div>
-                    <h2 className="text-lg font-extrabold text-white mt-0.5">
-                      {selected.pickup_name} → {selected.drop_name}
-                    </h2>
                   </div>
                   <div className="text-right">
                     <div className="font-mono text-xl font-extrabold text-emerald-400">
