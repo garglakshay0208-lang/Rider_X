@@ -101,22 +101,34 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 });
             }
 
+            std::string vpa = !ctx.config.merchant_upi_vpa.empty()
+                ? ctx.config.merchant_upi_vpa
+                : (ctx.config.payment_mode == "sandbox" ? "riderx.sandbox@okaxis" : "");
             auto recs = tx.exec(
-                "SELECT id, gateway_order_id, gateway_payment_id, amount_paise, currency, provider, status, failure_reason, expires_at, verified_at, created_at "
+                "SELECT id, gateway_order_id, gateway_payment_id, amount_paise, currency, provider, payment_channel, upi_id, status, failure_reason, expires_at, verified_at, created_at "
                 "FROM wallet_recharges WHERE user_id = $1 ORDER BY created_at DESC LIMIT 15",
                 pqxx::params{claims->user_id}
             );
             nlohmann::json rec_arr = nlohmann::json::array();
             for (const auto& r : recs) {
                 int64_t ap = r["amount_paise"].as<int64_t>();
+                std::string oid = r["gateway_order_id"].as<std::string>();
+                std::string amt_s = std::to_string(riderx::services::paise_to_inr(ap));
+                amt_s = amt_s.substr(0, amt_s.find('.') + 3);
+                std::string uri = (vpa.empty() || r["status"].as<std::string>() != "pending")
+                    ? ""
+                    : ("upi://pay?pa=" + vpa + "&pn=RiderX%20Wallet&am=" + amt_s + "&cu=INR&tr=" + oid + "&tn=Wallet%20Recharge");
                 rec_arr.push_back({
                     {"id", r["id"].as<int>()},
-                    {"gateway_order_id", r["gateway_order_id"].as<std::string>()},
+                    {"gateway_order_id", oid},
                     {"gateway_payment_id", r["gateway_payment_id"].as<std::string>()},
                     {"amount", riderx::services::paise_to_inr(ap)},
                     {"amount_paise", ap},
                     {"currency", r["currency"].as<std::string>()},
                     {"provider", r["provider"].as<std::string>()},
+                    {"payment_channel", r["payment_channel"].as<std::string>()},
+                    {"upi_id", r["upi_id"].as<std::string>()},
+                    {"upi_intent_uri", uri},
                     {"status", r["status"].as<std::string>()},
                     {"failure_reason", r["failure_reason"].as<std::string>()},
                     {"expires_at", r["expires_at"].as<std::string>()},
@@ -194,6 +206,18 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 return riderx::middleware::json_res(400, {{"error", "Recharge amount must be between INR 1 and INR 50,000."}});
             }
 
+            std::string pay_channel = riderx::validators::to_lower(riderx::validators::trim(body.value("payment_channel", "gateway")));
+            if (pay_channel != "upi_id" && pay_channel != "upi_qr" && pay_channel != "upi_app" && pay_channel != "gateway") {
+                pay_channel = "gateway";
+            }
+            std::string upi_id = riderx::validators::to_lower(riderx::validators::trim(body.value("upi_id", "")));
+            if (pay_channel == "upi_id" && !riderx::validators::is_valid_upi(upi_id)) {
+                return riderx::middleware::json_res(400, {
+                    {"error", "Please enter a valid UPI ID (e.g. yourname@okicici)."},
+                    {"code", "INVALID_UPI_ID"}
+                });
+            }
+
             std::string idem_key = req.get_header_value("Idempotency-Key");
             if (idem_key.empty()) idem_key = riderx::validators::trim(body.value("idempotency_key", ""));
 
@@ -202,18 +226,29 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
 
             if (!idem_key.empty()) {
                 auto prev = tx.exec(
-                    "SELECT id, gateway_order_id, amount_paise, status, expires_at FROM wallet_recharges WHERE idempotency_key = $1",
+                    "SELECT id, gateway_order_id, amount_paise, payment_channel, upi_id, status, expires_at FROM wallet_recharges WHERE idempotency_key = $1",
                     pqxx::params{idem_key}
                 );
                 if (!prev.empty()) {
+                    std::string oid = prev[0]["gateway_order_id"].as<std::string>();
+                    int64_t ap = prev[0]["amount_paise"].as<int64_t>();
+                    std::string vpa = !ctx.config.merchant_upi_vpa.empty()
+                        ? ctx.config.merchant_upi_vpa
+                        : (ctx.config.payment_mode == "sandbox" ? "riderx.sandbox@okaxis" : "");
+                    std::string uri = vpa.empty()
+                        ? ""
+                        : ("upi://pay?pa=" + vpa + "&pn=RiderX%20Wallet&am=" + std::to_string(riderx::services::paise_to_inr(ap)).substr(0, std::to_string(riderx::services::paise_to_inr(ap)).find('.') + 3) + "&cu=INR&tr=" + oid + "&tn=Wallet%20Topup");
                     tx.commit();
                     return riderx::middleware::json_res(200, {
                         {"idempotent_replay", true},
                         {"recharge_id", prev[0]["id"].as<int>()},
-                        {"order_id", prev[0]["gateway_order_id"].as<std::string>()},
-                        {"amount_paise", prev[0]["amount_paise"].as<int64_t>()},
-                        {"amount", riderx::services::paise_to_inr(prev[0]["amount_paise"].as<int64_t>())},
+                        {"order_id", oid},
+                        {"amount_paise", ap},
+                        {"amount", riderx::services::paise_to_inr(ap)},
                         {"currency", "INR"},
+                        {"payment_channel", prev[0]["payment_channel"].as<std::string>()},
+                        {"upi_id", prev[0]["upi_id"].as<std::string>()},
+                        {"upi_intent_uri", uri},
                         {"status", prev[0]["status"].as<std::string>()},
                         {"mode", ctx.config.payment_mode},
                         {"key_id", ctx.config.razorpay_key_id},
@@ -235,7 +270,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                         {"amount", amt_paise},
                         {"currency", "INR"},
                         {"receipt", "rxw_" + std::to_string(claims->user_id) + "_" + riderx::security::random_hex(4)},
-                        {"notes", {{"user_id", claims->user_id}, {"purpose", "riderx_wallet_recharge"}}}
+                        {"notes", {{"user_id", claims->user_id}, {"purpose", "riderx_wallet_recharge"}, {"channel", pay_channel}, {"upi_id", upi_id}}}
                     }
                 );
                 if (rzp_res && rzp_res->contains("id")) {
@@ -253,13 +288,17 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
 
             auto ins = tx.exec(
                 "INSERT INTO wallet_recharges "
-                "(user_id, wallet_id, amount_paise, currency, provider, gateway_order_id, status, idempotency_key, expires_at) "
-                "VALUES ($1, $2, $3, 'INR', $4, $5, 'pending', NULLIF($6,''), NOW() + INTERVAL '15 minutes') "
+                "(user_id, wallet_id, amount_paise, currency, provider, payment_channel, upi_id, gateway_order_id, status, idempotency_key, expires_at) "
+                "VALUES ($1, $2, $3, 'INR', $4, $5, $6, $7, 'pending', NULLIF($8,''), NOW() + INTERVAL '15 minutes') "
                 "RETURNING id, expires_at",
-                pqxx::params{claims->user_id, lw.wallet_id, amt_paise, provider_used, order_id, idem_key}
+                pqxx::params{claims->user_id, lw.wallet_id, amt_paise, provider_used, pay_channel, upi_id, order_id, idem_key}
             );
             int rid = ins[0]["id"].as<int>();
             std::string exp_at = ins[0]["expires_at"].as<std::string>();
+
+            std::string pending_desc = !upi_id.empty()
+                ? ("UPI Recharge Pending (" + upi_id + ")")
+                : (pay_channel.rfind("upi", 0) == 0 ? ("UPI Recharge Pending (" + order_id + ")") : ("Wallet Recharge Pending (" + order_id + ")"));
 
             // Record pending ledger item for transparent User TX History without altering balance_paise
             tx.exec(
@@ -271,10 +310,19 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                     lw.wallet_id, rid,
                     riderx::services::paise_to_inr(amt_paise), amt_paise,
                     riderx::services::paise_to_inr(lw.balance_paise), lw.balance_paise,
-                    "Wallet Recharge Pending (" + order_id + ")", order_id
+                    pending_desc, order_id
                 }
             );
             tx.commit();
+
+            std::string vpa = !ctx.config.merchant_upi_vpa.empty()
+                ? ctx.config.merchant_upi_vpa
+                : (ctx.config.payment_mode == "sandbox" ? "riderx.sandbox@okaxis" : "");
+            std::string amt_str = std::to_string(riderx::services::paise_to_inr(amt_paise));
+            amt_str = amt_str.substr(0, amt_str.find('.') + 3);
+            std::string upi_uri = vpa.empty()
+                ? ""
+                : ("upi://pay?pa=" + vpa + "&pn=RiderX%20Wallet&am=" + amt_str + "&cu=INR&tr=" + order_id + "&tn=Wallet%20Recharge");
 
             return riderx::middleware::json_res(201, {
                 {"recharge_id", rid},
@@ -282,6 +330,9 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 {"amount_paise", amt_paise},
                 {"amount", riderx::services::paise_to_inr(amt_paise)},
                 {"currency", "INR"},
+                {"payment_channel", pay_channel},
+                {"upi_id", upi_id},
+                {"upi_intent_uri", upi_uri},
                 {"status", "pending"},
                 {"provider", provider_used},
                 {"mode", ctx.config.payment_mode},
@@ -290,6 +341,43 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             });
         } catch (const std::exception& ex) {
             return riderx::middleware::json_res(400, {{"error", std::string("Could not create recharge order: ") + ex.what()}});
+        }
+    });
+
+    // 3b. LIVE ORDER & UPI STATUS CHECK (Enables automatic wallet update while viewing Wallet)
+    CROW_ROUTE(app, "/api/passenger/wallet/recharges/<string>/status").methods(crow::HTTPMethod::Get)([&](const crow::request& req, const std::string& order_id) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        try {
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            auto r = tx.exec(
+                "SELECT id, user_id, amount_paise, payment_channel, upi_id, gateway_payment_id, status, expires_at < NOW() AS is_expired, verified_at "
+                "FROM wallet_recharges WHERE gateway_order_id = $1 FOR UPDATE",
+                pqxx::params{order_id}
+            );
+            if (r.empty()) return riderx::middleware::json_res(404, {{"error", "Recharge order not found."}});
+            if (r[0]["user_id"].as<int>() != claims->user_id && claims->role != "admin") {
+                return riderx::middleware::json_res(403, {{"error", "Forbidden"}});
+            }
+            std::string st = r[0]["status"].as<std::string>();
+            if (st == "pending" && r[0]["is_expired"].as<bool>()) {
+                auto exp_res = riderx::services::settle_recharge_order(tx, order_id, "", "", "expired", "UPI order window expired");
+                st = exp_res.status;
+            }
+            auto lw = riderx::services::lock_and_sync_wallet(tx, claims->user_id);
+            tx.commit();
+            return riderx::middleware::json_res(200, {
+                {"order_id", order_id},
+                {"status", st},
+                {"payment_channel", r[0]["payment_channel"].as<std::string>()},
+                {"upi_id", r[0]["upi_id"].as<std::string>()},
+                {"payment_id", r[0]["gateway_payment_id"].as<std::string>()},
+                {"balance", riderx::services::paise_to_inr(lw.balance_paise)},
+                {"balance_paise", lw.balance_paise}
+            });
+        } catch (...) {
+            return riderx::middleware::json_res(400, {{"error", "Could not check order status."}});
         }
     });
 

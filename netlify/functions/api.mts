@@ -166,6 +166,9 @@ interface StoredWalletRecharge {
   amount_paise: number;
   currency: string;
   provider: string;
+  payment_channel: string;
+  upi_id: string;
+  upi_intent_uri?: string;
   gateway_order_id: string;
   gateway_payment_id: string;
   status: 'created' | 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled';
@@ -1973,9 +1976,19 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     if (!Number.isFinite(amt) || amtPaise < 100 || amtPaise > 5000000) {
       return json(400, { error: 'Recharge amount must be between INR 1 and INR 50,000.' });
     }
+    const rawChan = String(body.payment_channel || 'gateway').toLowerCase().trim();
+    const payChannel = ['upi_id', 'upi_qr', 'upi_app', 'gateway'].includes(rawChan) ? rawChan : 'gateway';
+    const upiId = String(body.upi_id || '').toLowerCase().trim();
+    if (payChannel === 'upi_id' && !/^[a-z0-9._-]{2,}@[a-z]{2,}$/.test(upiId)) {
+      return json(400, { error: 'Please enter a valid UPI ID (e.g. yourname@okicici).', code: 'INVALID_UPI_ID' });
+    }
     const idemKey = String(req.headers.get('Idempotency-Key') || body.idempotency_key || '').trim();
     db.recharges = db.recharges || [];
     db.wallet_txs = db.wallet_txs || [];
+
+    const merchantVpa = process.env.RIDERX_MERCHANT_UPI_VPA || 'riderx.sandbox@okaxis';
+    const makeUpiUri = (oid: string, paise: number) =>
+      `upi://pay?pa=${merchantVpa}&pn=RiderX%20Wallet&am=${(paise / 100).toFixed(2)}&cu=INR&tr=${oid}&tn=Wallet%20Recharge`;
 
     if (idemKey) {
       const existing = db.recharges.find((r) => r.idempotency_key === idemKey && r.user_id === currentUser.id);
@@ -1987,6 +2000,9 @@ export default async (req: Request, _context: Context): Promise<Response> => {
           amount_paise: existing.amount_paise,
           amount: existing.amount,
           currency: 'INR',
+          payment_channel: existing.payment_channel || 'gateway',
+          upi_id: existing.upi_id || '',
+          upi_intent_uri: existing.upi_intent_uri || makeUpiUri(existing.gateway_order_id, existing.amount_paise),
           status: existing.status,
           mode: process.env.RIDERX_RAZORPAY_KEY_ID ? 'live' : 'sandbox',
           key_id: process.env.RIDERX_RAZORPAY_KEY_ID || '',
@@ -2000,6 +2016,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     const now = new Date();
     const orderId = `order_rx_sbx_${crypto.randomBytes(6).toString('hex')}`;
     const rid = db.next_ids.recharge++;
+    const upiUri = makeUpiUri(orderId, amtPaise);
     const rec: StoredWalletRecharge = {
       id: rid,
       user_id: currentUser.id,
@@ -2007,6 +2024,9 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       amount_paise: amtPaise,
       currency: 'INR',
       provider: 'razorpay_sandbox',
+      payment_channel: payChannel,
+      upi_id: upiId,
+      upi_intent_uri: upiUri,
       gateway_order_id: orderId,
       gateway_payment_id: '',
       status: 'pending',
@@ -2017,6 +2037,11 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       created_at: now.toISOString(),
     };
     db.recharges.unshift(rec);
+    const desc = upiId
+      ? `UPI Recharge Pending (${upiId})`
+      : payChannel.startsWith('upi')
+      ? `UPI Recharge Pending (${orderId})`
+      : `Wallet Recharge Pending (${orderId})`;
     db.wallet_txs.unshift({
       id: db.next_ids.wallet_tx++,
       user_id: currentUser.id,
@@ -2028,7 +2053,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       status: 'pending',
       amount: amtPaise / 100,
       balance_after: currentUser.wallet_balance,
-      description: `Wallet Recharge Pending (${orderId})`,
+      description: desc,
       gateway_ref: orderId,
       created_at: now.toISOString(),
     });
@@ -2039,11 +2064,44 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       amount_paise: amtPaise,
       amount: amtPaise / 100,
       currency: 'INR',
+      payment_channel: payChannel,
+      upi_id: upiId,
+      upi_intent_uri: upiUri,
       status: 'pending',
       provider: 'razorpay_sandbox',
       mode: 'sandbox',
       key_id: '',
       expires_at: rec.expires_at,
+    });
+  }
+
+  const upiStatusMatch = path.match(/^\/passenger\/wallet\/recharges\/([^/]+)\/status$/);
+  if (method === 'GET' && upiStatusMatch) {
+    const orderId = decodeURIComponent(upiStatusMatch[1]);
+    db.recharges = db.recharges || [];
+    const rec = db.recharges.find((r) => r.gateway_order_id === orderId);
+    if (!rec) return json(404, { error: 'Recharge order not found.' });
+    if (rec.user_id !== currentUser.id && currentUser.role !== 'admin') {
+      return json(403, { error: 'Forbidden' });
+    }
+    if (rec.status === 'pending' && Date.now() > Date.parse(rec.expires_at)) {
+      rec.status = 'expired';
+      rec.failure_reason = 'UPI order window expired';
+      const ptx = (db.wallet_txs || []).find((t) => t.recharge_id === rec.id && t.status === 'pending');
+      if (ptx) {
+        ptx.status = 'cancelled';
+        ptx.description = 'UPI Recharge expired';
+      }
+      await saveDb(db);
+    }
+    return json(200, {
+      order_id: rec.gateway_order_id,
+      status: rec.status,
+      payment_channel: rec.payment_channel || 'gateway',
+      upi_id: rec.upi_id || '',
+      payment_id: rec.gateway_payment_id || '',
+      balance: currentUser.wallet_balance,
+      balance_paise: Math.round(currentUser.wallet_balance * 100),
     });
   }
 

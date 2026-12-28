@@ -259,14 +259,28 @@ def run_wallet_suite() -> None:
         assert can.json()["refund_policy"]["policy_code"] == "FULL_REFUND_PRE_DISPATCH"
         assert client.get("/api/passenger/wallet", headers=hdr).json()["balance_paise"] == 200000
 
-        # 9. Test server-signed Sandbox Checkout completion & concurrency
+        # 9. Test UPI ID validation, UPI intent URI, status polling & sandbox-complete
+        bad_upi = client.post(
+            "/api/passenger/wallet/recharges",
+            headers=hdr,
+            json={"amount": 250.0, "payment_channel": "upi_id", "upi_id": "invalid-vpa"},
+        )
+        assert bad_upi.status_code == 400 and bad_upi.json()["code"] == "INVALID_UPI_ID", bad_upi.text
+
         sbx_order = client.post(
             "/api/passenger/wallet/recharges",
             headers=hdr,
-            json={"amount": 250.0},
+            json={"amount": 250.0, "payment_channel": "upi_id", "upi_id": "walletuser@okicici"},
         )
         assert sbx_order.status_code == 201, sbx_order.text
-        sbx_oid = sbx_order.json()["order_id"]
+        sbx_json = sbx_order.json()
+        assert sbx_json["upi_id"] == "walletuser@okicici"
+        assert sbx_json["upi_intent_uri"].startswith("upi://pay?pa=")
+        sbx_oid = sbx_json["order_id"]
+
+        st_check = client.get(f"/api/passenger/wallet/recharges/{sbx_oid}/status", headers=hdr)
+        assert st_check.status_code == 200 and st_check.json()["status"] == "pending"
+
         sbx_cancel = client.post(
             "/api/passenger/wallet/recharges/sandbox-complete",
             headers=hdr,

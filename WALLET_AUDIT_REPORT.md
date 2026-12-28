@@ -54,12 +54,12 @@
 
 ---
 
-## 4. Database Migrations Performed (`006_wallet_paise_gateway.sql`)
+## 4. Database Migrations Performed (`006_wallet_paise_gateway.sql` & `007_wallet_upi_channel.sql`)
 
-Non-destructive reversible migration adding:
+Non-destructive reversible migrations adding:
 1. `wallets`: `balance_paise BIGINT`, `promo_balance_paise BIGINT`, `promo_expires_at TIMESTAMPTZ` + safe backfill from `balance`.
 2. `payments`: `amount_paise`, `cash_applied_paise`, `promo_applied_paise`, `gateway_order_id`, `gateway_payment_id`, `gateway_signature` + backfill from `amount`.
-3. `wallet_recharges`: gateway recharge orders (`created | pending | paid | failed | expired | cancelled`, `gateway_order_id UNIQUE`, `idempotency_key UNIQUE`, `expires_at`).
+3. `wallet_recharges`: gateway recharge orders (`created | pending | paid | failed | expired | cancelled`, `gateway_order_id UNIQUE`, `idempotency_key UNIQUE`, `expires_at`, plus `007` columns `payment_channel` & `upi_id`).
 4. `refunds`: refund audit table (`booking_id UNIQUE`, `payment_id UNIQUE`, `policy_applied`, `status`, `initiated_by_user_id`).
 5. `wallet_transactions`: integer paise ledger fields (`amount_paise`, `balance_after_paise`, `category`, `balance_bucket`, `status`, `payment_id`, `recharge_id`, `refund_id`, `gateway_ref`, `idempotency_key UNIQUE`, `metadata_json`) + trigger `trg_wallet_tx_immutable`.
 
@@ -76,6 +76,7 @@ Non-destructive reversible migration adding:
 3. **Live Stack Financial, Gateway, Refund & Concurrency Tests (`tests/wallet_financial_tests.py`):**
    - Tested against live PostgreSQL 18 + C++20 `riderx_server.exe` + FastAPI `ai-service`:
      - Legacy `/api/passenger/wallet/topup` blocked (`403 GATEWAY_VERIFICATION_REQUIRED`).
+     - UPI ID validation (`INVALID_UPI_ID`), NPCI `upi://pay?...` intent URI generation, `/recharges/<id>/status` polling endpoint, and `sandbox-complete` server-signed verification.
      - Insufficient wallet balance booking blocked (`400`).
      - Idempotent recharge order creation & invalid signature rejection (`400`, zero credit).
      - HMAC-SHA256 payment signature verification (`200`, `150000` paise credited).

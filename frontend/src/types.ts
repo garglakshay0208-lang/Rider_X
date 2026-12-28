@@ -299,6 +299,9 @@ export interface WalletRechargeOrder {
   amount_paise: number;
   currency: string;
   provider: string;
+  payment_channel?: string;
+  upi_id?: string;
+  upi_intent_uri?: string;
   status: 'created' | 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled';
   failure_reason: string;
   expires_at: string;

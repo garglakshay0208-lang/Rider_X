@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -7,12 +8,15 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  ExternalLink,
   Gift,
   MessageSquareWarning,
   PlusCircle,
+  QrCode,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Smartphone,
   User as UserIcon,
   Wallet,
   X,
@@ -39,6 +43,7 @@ declare global {
 }
 
 const PRESET_AMOUNTS = [100, 500, 1000, 2000];
+const UPI_HANDLES = ['@okicici', '@oksbi', '@ybl', '@paytm'];
 
 const CATEGORY_LABELS: Record<string, string> = {
   recharge: 'Recharge',
@@ -91,6 +96,10 @@ export const WalletPage: React.FC = () => {
   });
 
   const [topupAmount, setTopupAmount] = useState<string>('500');
+  const [payChannel, setPayChannel] = useState<'upi_id' | 'upi_qr' | 'gateway'>('upi_id');
+  const [upiId, setUpiId] = useState<string>('');
+  const [upiQrDataUrl, setUpiQrDataUrl] = useState<string>('');
+
   const [txTypeFilter, setTxTypeFilter] = useState<string>('all');
   const [txStatusFilter, setTxStatusFilter] = useState<string>('all');
   const [selectedTx, setSelectedTx] = useState<WalletTransaction | null>(null);
@@ -119,6 +128,14 @@ export const WalletPage: React.FC = () => {
       params: { type: typeF, status: statusF, limit: 80 },
     });
     setWalletData(res.data);
+
+    // If a recharge in recent orders is pending and we don't already track one locally, pick it up cleanly
+    if (!pendingOrder && res.data.recharges?.length) {
+      const openOrder = res.data.recharges.find((r) => r.status === 'pending');
+      if (openOrder) {
+        setPendingOrder(openOrder);
+      }
+    }
   };
 
   const loadAll = async () => {
@@ -134,6 +151,8 @@ export const WalletPage: React.FC = () => {
       ]);
       if (wRes.status === 'fulfilled') {
         setWalletData(wRes.value.data);
+        const open = wRes.value.data.recharges?.find((r) => r.status === 'pending');
+        if (open) setPendingOrder(open);
       }
       if (pRes.status === 'fulfilled' && pRes.value.data.profile) {
         setProfile(pRes.value.data.profile);
@@ -159,11 +178,96 @@ export const WalletPage: React.FC = () => {
     }
   }, [txTypeFilter, txStatusFilter]);
 
+  // Generate blue (non-black) UPI QR SVG Data URL when upi_intent_uri changes
+  useEffect(() => {
+    if (!pendingOrder?.upi_intent_uri) {
+      setUpiQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(pendingOrder.upi_intent_uri, {
+      width: 176,
+      margin: 1,
+      color: { dark: '#0369a1', light: '#ffffff' },
+    })
+      .then((url) => setUpiQrDataUrl(url))
+      .catch(() => setUpiQrDataUrl(''));
+  }, [pendingOrder?.upi_intent_uri, pendingOrder?.gateway_order_id]);
+
+  // Automatically check UPI status while checking wallet when an order is pending
+  useEffect(() => {
+    if (!pendingOrder || pendingOrder.status !== 'pending' || tab !== 'wallet') return;
+
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api.get(`/passenger/wallet/recharges/${pendingOrder.gateway_order_id}/status`);
+        const st = res.data.status;
+        if (st && st !== 'pending') {
+          setPendingOrder(null);
+          if (st === 'paid') {
+            setFeedback({
+              type: 'ok',
+              text: `UPI payment confirmed (${res.data.payment_id || pendingOrder.gateway_order_id}). Balance updated to ${formatINR(res.data.balance)}.`,
+            });
+          } else {
+            setFeedback({
+              type: 'err',
+              text: `UPI order ${pendingOrder.gateway_order_id} marked ${st}.`,
+            });
+          }
+          await Promise.all([loadWallet(), refreshMe()]);
+        }
+      } catch {
+        // Silent retry on next interval
+      }
+    }, 3000);
+
+    return () => window.clearInterval(timer);
+  }, [pendingOrder?.gateway_order_id, pendingOrder?.status, tab]);
+
+  const checkPendingUpiNow = async (orderId: string) => {
+    setBusy(true);
+    try {
+      const res = await api.get(`/passenger/wallet/recharges/${orderId}/status`);
+      const st = res.data.status;
+      if (st === 'paid') {
+        setPendingOrder(null);
+        setFeedback({
+          type: 'ok',
+          text: `UPI payment verified! Wallet updated to ${formatINR(res.data.balance)}.`,
+        });
+        await Promise.all([loadWallet(), refreshMe()]);
+      } else if (st !== 'pending') {
+        setPendingOrder(null);
+        setFeedback({ type: 'err', text: `UPI order status: ${st}.` });
+        await loadWallet();
+      } else {
+        setFeedback({
+          type: 'pending',
+          text: `UPI payment (${orderId}) is still awaiting confirmation...`,
+        });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.response?.data?.error || 'Could not refresh UPI status.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyUpiSuffix = (suffix: string) => {
+    const clean = upiId.trim();
+    const base = clean.includes('@') ? clean.split('@')[0] : clean;
+    setUpiId((base || 'yourname') + suffix);
+  };
+
   const handleInitiateRecharge = async (e: React.FormEvent) => {
     e.preventDefault();
     const amt = Number(topupAmount);
     if (!Number.isFinite(amt) || amt < 1 || amt > 50000) {
       setFeedback({ type: 'err', text: 'Please enter an amount between ₹1 and ₹50,000.' });
+      return;
+    }
+    if (payChannel === 'upi_id' && !/^[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}$/.test(upiId.trim())) {
+      setFeedback({ type: 'err', text: 'Please enter a valid UPI ID (example: aarav@okicici).' });
       return;
     }
     setBusy(true);
@@ -172,7 +276,11 @@ export const WalletPage: React.FC = () => {
       const idemKey = `rx-rec-${user?.id || 0}-${Math.round(amt * 100)}-${Date.now()}`;
       const res = await api.post(
         '/passenger/wallet/recharges',
-        { amount: amt },
+        {
+          amount: amt,
+          payment_channel: payChannel,
+          upi_id: payChannel === 'upi_id' ? upiId.trim() : '',
+        },
         { headers: { 'Idempotency-Key': idemKey } }
       );
 
@@ -187,6 +295,9 @@ export const WalletPage: React.FC = () => {
         amount_paise: res.data.amount_paise || Math.round(amt * 100),
         currency: 'INR',
         provider: res.data.provider || 'razorpay',
+        payment_channel: res.data.payment_channel || payChannel,
+        upi_id: res.data.upi_id || '',
+        upi_intent_uri: res.data.upi_intent_uri || '',
         status: 'pending',
         failure_reason: '',
         expires_at: res.data.expires_at || '',
@@ -196,13 +307,15 @@ export const WalletPage: React.FC = () => {
 
       // Live Razorpay checkout modal when browser script & merchant key are present
       if (window.Razorpay && keyId && orderId.startsWith('order_')) {
+        setPendingOrder(orderSummary);
         const rzp = new window.Razorpay({
           key: keyId,
           amount: orderSummary.amount_paise,
           currency: 'INR',
           name: 'Rider X Wallet',
-          description: `Add Money (${orderId})`,
+          description: `UPI Wallet Recharge (${orderId})`,
           order_id: orderId,
+          prefill: upiId.trim() ? { vpa: upiId.trim() } : undefined,
           handler: async (resp: Record<string, string>) => {
             try {
               const vRes = await api.post('/passenger/wallet/recharges/verify', {
@@ -213,7 +326,7 @@ export const WalletPage: React.FC = () => {
               setPendingOrder(null);
               setFeedback({
                 type: 'ok',
-                text: `Added ${formatINR(amt)} cleanly. Available balance: ${formatINR(vRes.data.balance)}.`,
+                text: `Added ${formatINR(amt)} via UPI. Available balance: ${formatINR(vRes.data.balance)}.`,
               });
               await Promise.all([loadWallet(), refreshMe()]);
             } catch (vErr: any) {
@@ -234,7 +347,7 @@ export const WalletPage: React.FC = () => {
                 })
                 .catch(() => {});
               setPendingOrder(null);
-              setFeedback({ type: 'err', text: 'Recharge cancelled. Your balance did not change.' });
+              setFeedback({ type: 'err', text: 'UPI recharge cancelled. Balance did not change.' });
               await loadWallet();
             },
           },
@@ -244,10 +357,11 @@ export const WalletPage: React.FC = () => {
             .post('/passenger/wallet/recharges/verify', {
               order_id: orderId,
               outcome: 'failed',
-              failure_reason: 'Payment declined',
+              failure_reason: 'UPI payment declined',
             })
             .catch(() => {});
-          setFeedback({ type: 'err', text: 'Payment failed. Please try again or pick another amount.' });
+          setPendingOrder(null);
+          setFeedback({ type: 'err', text: 'UPI payment failed. Please retry.' });
           await loadWallet();
         });
         rzp.open();
@@ -255,14 +369,17 @@ export const WalletPage: React.FC = () => {
         setPendingOrder(orderSummary);
         setFeedback({
           type: 'pending',
-          text: `Order ready for ${formatINR(amt)}. Confirm test checkout below to complete or cancel.`,
+          text:
+            payChannel === 'upi_id'
+              ? `UPI request sent to ${upiId.trim()}. Wallet auto-updates once approved.`
+              : `UPI QR / App request created for ${formatINR(amt)}. Scan or approve below to update your wallet.`,
         });
         await loadWallet();
       }
     } catch (err: any) {
       setFeedback({
         type: 'err',
-        text: err?.response?.data?.error || 'Could not start recharge right now.',
+        text: err?.response?.data?.error || 'Could not start UPI recharge right now.',
       });
     } finally {
       setBusy(false);
@@ -284,19 +401,19 @@ export const WalletPage: React.FC = () => {
       if (res.data.status === 'paid') {
         setFeedback({
           type: 'ok',
-          text: `Payment verified (${res.data.payment_id || orderId}). Updated balance: ${formatINR(res.data.balance)}.`,
+          text: `UPI verified (${res.data.payment_id || orderId}). Wallet updated to ${formatINR(res.data.balance)}.`,
         });
       } else {
         setFeedback({
           type: 'err',
-          text: `Recharge ${res.data.status}. No funds were added to your wallet.`,
+          text: `UPI recharge ${res.data.status}. No funds were added.`,
         });
       }
       await Promise.all([loadWallet(), refreshMe()]);
     } catch (err: any) {
       setFeedback({
         type: 'err',
-        text: err?.response?.data?.error || 'Could not complete checkout action.',
+        text: err?.response?.data?.error || 'Could not update UPI order.',
       });
       await loadWallet();
     } finally {
@@ -374,9 +491,9 @@ export const WalletPage: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Wallet &amp; Account</h1>
+          <h1 className="text-2xl font-bold text-slate-900">Wallet &amp; UPI Top-Up</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Add funds, track every ride payment and refund, and manage your profile.
+            Add funds via UPI ID or QR, monitor live status updates, and review every transaction.
           </p>
         </div>
 
@@ -403,7 +520,7 @@ export const WalletPage: React.FC = () => {
       {/* Simple Sub-Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
         {[
-          { id: 'wallet', label: 'Wallet', icon: Wallet },
+          { id: 'wallet', label: 'Wallet & UPI', icon: Wallet },
           { id: 'profile', label: 'Profile', icon: UserIcon },
           { id: 'notifications', label: `Alerts (${unreadCount})`, icon: Bell },
           { id: 'complaints', label: 'Support', icon: MessageSquareWarning },
@@ -466,7 +583,7 @@ export const WalletPage: React.FC = () => {
 
                 <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                    Total Money Added <ArrowDownLeft className="w-4 h-4 text-sky-600" />
+                    Total Added via UPI <ArrowDownLeft className="w-4 h-4 text-sky-600" />
                   </div>
                   <div className="mt-1.5 font-mono text-2xl font-bold text-sky-700">
                     {formatINR(summary?.total_added ?? 0)}
@@ -493,11 +610,11 @@ export const WalletPage: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                {/* Add Money Card */}
+                {/* Add Money via UPI Card */}
                 <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                      <PlusCircle className="w-5 h-5 text-amber-500" /> Add Money
+                      <PlusCircle className="w-5 h-5 text-amber-500" /> Add Money via UPI
                     </h2>
                     <span
                       className={`px-2.5 py-0.5 rounded-md text-xs font-semibold ${
@@ -509,20 +626,39 @@ export const WalletPage: React.FC = () => {
                       }`}
                     >
                       {gw?.mode === 'live'
-                        ? 'Razorpay Live'
+                        ? 'UPI Live'
                         : gw?.mode === 'sandbox'
-                        ? 'Sandbox Test'
-                        : 'Offline Gateway'}
+                        ? 'UPI Sandbox'
+                        : 'Gateway Paused'}
                     </span>
                   </div>
 
-                  <p className="text-xs text-slate-600">
-                    {gw?.mode === 'live'
-                      ? 'Pay securely via Razorpay UPI, card, or netbanking.'
-                      : gw?.mode === 'sandbox'
-                      ? 'Sandbox test checkout enabled. Verify test payments safely with zero real charges.'
-                      : 'Online top-up is paused until payment keys are enabled by your administrator.'}
-                  </p>
+                  {/* UPI Payment Channel Tabs */}
+                  <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-slate-50 p-1 border border-slate-200">
+                    {[
+                      { id: 'upi_id', label: 'UPI ID', icon: Smartphone },
+                      { id: 'upi_qr', label: 'UPI QR / App', icon: QrCode },
+                      { id: 'gateway', label: 'Other', icon: CreditCard },
+                    ].map((opt) => {
+                      const OptIcon = opt.icon;
+                      const active = payChannel === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setPayChannel(opt.id as typeof payChannel)}
+                          className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-xs font-semibold transition ${
+                            active
+                              ? 'bg-white text-sky-700 border border-sky-200 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <OptIcon className="w-3.5 h-3.5" />
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
 
                   <form onSubmit={handleInitiateRecharge} className="space-y-3">
                     <div className="grid grid-cols-4 gap-2">
@@ -544,7 +680,7 @@ export const WalletPage: React.FC = () => {
 
                     <div>
                       <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Custom Amount (₹1 – ₹50,000)
+                        Amount (₹1 – ₹50,000)
                       </label>
                       <input
                         type="number"
@@ -558,62 +694,143 @@ export const WalletPage: React.FC = () => {
                       />
                     </div>
 
+                    {payChannel === 'upi_id' && (
+                      <div className="space-y-2">
+                        <label className="block text-xs font-medium text-slate-600">
+                          Your UPI ID (GPay / PhonePe / Paytm / BHIM)
+                        </label>
+                        <input
+                          type="text"
+                          value={upiId}
+                          onChange={(e) => setUpiId(e.target.value)}
+                          placeholder="yourname@okicici"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-sky-400 focus:outline-none"
+                        />
+                        <div className="flex flex-wrap gap-1.5">
+                          {UPI_HANDLES.map((h) => (
+                            <button
+                              key={h}
+                              type="button"
+                              onClick={() => applyUpiSuffix(h)}
+                              className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-sky-700 hover:bg-sky-50"
+                            >
+                              {h}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {payChannel === 'upi_qr' && (
+                      <p className="rounded-lg bg-sky-50 border border-sky-200 p-2.5 text-xs text-sky-800">
+                        Generates a UPI QR code and app payment link. Your wallet updates automatically as soon as UPI confirms.
+                      </p>
+                    )}
+
                     <button
                       type="submit"
                       disabled={busy || !gw?.configured}
                       className="w-full rounded-lg bg-yellow-400 hover:bg-yellow-300 py-2.5 text-sm font-bold text-slate-900 flex items-center justify-center gap-2 disabled:opacity-50 transition"
                     >
-                      <CreditCard className="w-4 h-4 text-amber-800" />
-                      {busy ? 'Preparing...' : `Add ${formatINR(Number(topupAmount || 0))}`}
+                      <Smartphone className="w-4 h-4 text-amber-800" />
+                      {busy
+                        ? 'Starting UPI...'
+                        : payChannel === 'gateway'
+                        ? `Pay ${formatINR(Number(topupAmount || 0))}`
+                        : `Pay ${formatINR(Number(topupAmount || 0))} via UPI`}
                     </button>
                   </form>
 
-                  {/* Simple 1-Click Test Checkout Confirmation */}
+                  {/* Live UPI Status & Auto-Sync Panel */}
                   {pendingOrder && (
                     <div className="rounded-xl border border-sky-200 bg-sky-50 p-4 space-y-3">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-sky-900">Confirm Test Payment</span>
+                        <span className="font-bold text-sky-900 flex items-center gap-1.5">
+                          <RefreshCw className="w-3.5 h-3.5 text-sky-600 animate-spin" />
+                          Awaiting UPI Confirmation
+                        </span>
                         <span className="font-mono font-bold text-sky-800">
                           {formatINR(pendingOrder.amount)}
                         </span>
                       </div>
-                      <p className="text-xs text-sky-700">
-                        Order <span className="font-mono">{pendingOrder.gateway_order_id}</span>
-                      </p>
-                      <div className="flex flex-col gap-2">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            handleSandboxOutcome(pendingOrder.gateway_order_id, 'paid')
-                          }
-                          className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-600 py-2 text-xs font-bold text-white flex items-center justify-center gap-1.5"
-                        >
-                          <CheckCircle2 className="w-4 h-4" /> Complete Test Payment
-                        </button>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              handleSandboxOutcome(pendingOrder.gateway_order_id, 'failed')
-                            }
-                            className="rounded-lg border border-rose-200 bg-white py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                          >
-                            Simulate Failure
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              handleSandboxOutcome(pendingOrder.gateway_order_id, 'cancelled')
-                            }
-                            className="rounded-lg border border-slate-200 bg-white py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
-                          >
-                            Cancel
-                          </button>
+
+                      <div className="text-xs text-sky-800 space-y-0.5">
+                        <div>
+                          Order: <span className="font-mono">{pendingOrder.gateway_order_id}</span>
                         </div>
+                        {pendingOrder.upi_id && (
+                          <div>
+                            UPI ID: <span className="font-semibold">{pendingOrder.upi_id}</span>
+                          </div>
+                        )}
                       </div>
+
+                      {upiQrDataUrl && (
+                        <div className="flex flex-col items-center rounded-lg border border-sky-200 bg-white p-3 space-y-2">
+                          <img
+                            src={upiQrDataUrl}
+                            alt="UPI Payment QR Code"
+                            className="w-36 h-36 rounded"
+                          />
+                          {pendingOrder.upi_intent_uri && (
+                            <a
+                              href={pendingOrder.upi_intent_uri}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline"
+                            >
+                              Open UPI App <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => checkPendingUpiNow(pendingOrder.gateway_order_id)}
+                        className="w-full rounded-lg border border-sky-300 bg-white py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100"
+                      >
+                        Check UPI Status Now (Auto-syncing)
+                      </button>
+
+                      {gw?.mode === 'sandbox' && (
+                        <div className="pt-2 border-t border-sky-200 space-y-2">
+                          <div className="text-[11px] font-medium text-sky-800">
+                            Sandbox Test Controls (No Real Money):
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              handleSandboxOutcome(pendingOrder.gateway_order_id, 'paid')
+                            }
+                            className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-600 py-2 text-xs font-bold text-white flex items-center justify-center gap-1.5"
+                          >
+                            <CheckCircle2 className="w-4 h-4" /> Approve UPI Payment (Test)
+                          </button>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                handleSandboxOutcome(pendingOrder.gateway_order_id, 'failed')
+                              }
+                              className="rounded-lg border border-rose-200 bg-white py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                            >
+                              Decline UPI
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                handleSandboxOutcome(pendingOrder.gateway_order_id, 'cancelled')
+                              }
+                              className="rounded-lg border border-slate-200 bg-white py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -667,7 +884,7 @@ export const WalletPage: React.FC = () => {
                       <Clock className="w-8 h-8 text-amber-500 mx-auto" />
                       <div className="text-sm font-semibold text-slate-800">No transactions yet</div>
                       <p className="text-xs text-slate-500 max-w-xs mx-auto">
-                        Recharges, ride payments, and cancellation refunds appear here automatically.
+                        UPI recharges, ride payments, and cancellation refunds appear here automatically.
                       </p>
                     </div>
                   ) : (

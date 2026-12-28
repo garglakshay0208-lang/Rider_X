@@ -24,6 +24,7 @@ struct AppConfig {
     std::string razorpay_key_secret;
     std::string razorpay_webhook_secret;
     std::string payment_mode; // "disabled" | "sandbox" | "live"
+    std::string merchant_upi_vpa;
     std::string admin_bootstrap_secret;
     std::string demo_driver_password;
     bool seed_demo_fleet;
@@ -59,6 +60,7 @@ struct AppConfig {
         } else {
             cfg.payment_mode = "disabled";
         }
+        cfg.merchant_upi_vpa = get_env("RIDERX_MERCHANT_UPI_VPA", "");
         cfg.admin_bootstrap_secret = get_env("RIDERX_ADMIN_BOOTSTRAP_SECRET", "");
         cfg.demo_driver_password = get_env("RIDERX_DEMO_DRIVER_PASS", is_prod ? "" : "driver123");
         cfg.seed_demo_fleet = get_env("RIDERX_SEED_DEMO_FLEET", is_prod ? "false" : "true") == "true";
