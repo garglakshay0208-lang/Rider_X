@@ -259,7 +259,23 @@ def run_wallet_suite() -> None:
         assert can.json()["refund_policy"]["policy_code"] == "FULL_REFUND_PRE_DISPATCH"
         assert client.get("/api/passenger/wallet", headers=hdr).json()["balance_paise"] == 200000
 
-        # 9. Concurrency test: 4 parallel wallet recharges (INR 100 each) + 2 rides paid concurrently -> Zero drift!
+        # 9. Test server-signed Sandbox Checkout completion & concurrency
+        sbx_order = client.post(
+            "/api/passenger/wallet/recharges",
+            headers=hdr,
+            json={"amount": 250.0},
+        )
+        assert sbx_order.status_code == 201, sbx_order.text
+        sbx_oid = sbx_order.json()["order_id"]
+        sbx_cancel = client.post(
+            "/api/passenger/wallet/recharges/sandbox-complete",
+            headers=hdr,
+            json={"order_id": sbx_oid, "outcome": "cancelled"},
+        )
+        assert sbx_cancel.status_code == 200 and sbx_cancel.json()["status"] == "cancelled"
+        assert sbx_cancel.json()["balance_paise"] == 200000
+
+        # Concurrency test: 4 parallel wallet recharges (INR 100 each) -> Zero drift!
         def do_recharge(idx: int) -> None:
             r = client.post(
                 "/api/passenger/wallet/recharges",

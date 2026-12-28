@@ -17,7 +17,7 @@
 
 ### Authoritative Decision & Synchronization Strategy
 - **Single Authoritative Ledger:** **C++20 + PostgreSQL 18** (`backend-cpp/src/services/wallet_ledger.hpp` + `backend-cpp/src/controllers/wallet_ctrl.hpp`) is the sole authoritative wallet and financial ledger.
-- **Netlify Serverless Synchronization:** `netlify/functions/api.mts` was updated for static demo parity: it now tracks `wallet_txs` in Netlify Blobs, deducts `wallet_balance` cleanly on `'wallet'` payments, refunds cancelled paid rides once (preventing duplicates), and **explicitly returns HTTP `503 GATEWAY_NOT_CONFIGURED`** on `/passenger/wallet/topup` and `/passenger/wallet/recharges` rather than fabricating unverified wallet top-ups on the public static demo.
+- **Netlify Serverless Synchronization:** `netlify/functions/api.mts` was updated for static sandbox demo parity: it tracks `wallet_txs` and `recharges` in Netlify Blobs, deducts `wallet_balance` cleanly on `'wallet'` payments, refunds cancelled paid rides once (preventing duplicates), rejects `/passenger/wallet/topup` (`403 GATEWAY_VERIFICATION_REQUIRED`), and operates `/passenger/wallet/recharges` + HMAC verification in clearly labeled **`sandbox` demo mode** unless live Razorpay credentials are set.
 
 ---
 
@@ -44,7 +44,7 @@
 | Append-Only Ledger Trigger (`wallet_transactions`) | **IMPLEMENTED & TESTED** | `prevent_settled_wallet_tx_mutation()` allows `pending -> completed/failed/cancelled` settlement and blocks mutation/deletion of settled rows. |
 | Razorpay India Adapter (Order Creation + HMAC-SHA256 Verification) | **IMPLEMENTED & TESTED (SANDBOX)** | `POST /api/passenger/wallet/recharges`, `POST /api/passenger/wallet/recharges/verify`, `POST /api/payments/razorpay/webhook`, HTTP Basic Auth order call via `libcurl` (`http_client.hpp`), `CRYPTO_memcmp` verification. |
 | Live Merchant Razorpay Charges | **BLOCKED (REQUIRES CREDENTIALS)** | Live `https://api.razorpay.com/v1/orders` execution & live merchant charges require real `RIDERX_RAZORPAY_KEY_ID`, `RIDERX_RAZORPAY_KEY_SECRET`, and `RIDERX_RAZORPAY_WEBHOOK_SECRET` onboarding. |
-| Legacy Unverified Top-up Closure (`POST /api/passenger/wallet/topup`) | **IMPLEMENTED & TESTED** | Rejected with `403 GATEWAY_VERIFICATION_REQUIRED` on C++ backend (and `503 GATEWAY_NOT_CONFIGURED` on Netlify static demo). |
+| Legacy Unverified Top-up Closure (`POST /api/passenger/wallet/topup`) | **IMPLEMENTED & TESTED** | Rejected with `403 GATEWAY_VERIFICATION_REQUIRED` on both C++ backend and Netlify serverless API. |
 | Promotional Credits (Separate Bucket, Expiry, 20% Per-Ride Cap) | **IMPLEMENTED & TESTED** | `wallets.promo_balance_paise` + `promo_expires_at` + `compute_wallet_split()` tested in C++ unit tests & live E2E. |
 | Ride Checkout via Rider X Wallet (`BookRidePage`, `RidesPage`, `booking_ctrl.hpp`) | **IMPLEMENTED & TESTED** | Supports pre-ride and post-ride wallet settlement under `FOR UPDATE` locks, `Idempotency-Key`, insufficient balance rejection (`400`), and promo/cash split. |
 | Cancellation Refund Policy & Duplicate Refund Prevention | **IMPLEMENTED & TESTED** | `evaluate_cancellation_refund()` (100% pre-dispatch / 180s grace, 10% fee `₹25–₹50` post-accept, 0% after start) + `refunds(booking_id UNIQUE, payment_id UNIQUE)` + `409 DUPLICATE_REFUND_PREVENTED`. |

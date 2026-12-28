@@ -678,16 +678,16 @@ export const BookRidePage: React.FC = () => {
                     ))}
                   </div>
                   {paymentMethod === 'wallet' && (
-                    <div className="rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-[11px] flex items-center justify-between">
-                      <span className="text-slate-300">
-                        Available Cash: <strong className="text-emerald-300">{formatINR(walletBalance)}</strong>
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs flex items-center justify-between">
+                      <span className="text-slate-700">
+                        Available Cash: <strong className="text-emerald-800">{formatINR(walletBalance)}</strong>
                         {promoBalance > 0 && (
-                          <span className="text-amber-300 ml-1.5">• Promo: {formatINR(promoBalance)}</span>
+                          <span className="text-amber-700 ml-1.5">• Promo: {formatINR(promoBalance)}</span>
                         )}
                       </span>
                       {walletBalance + Math.min(promoBalance, selectedRoute.estimated_fare * 0.2) <
                         selectedRoute.estimated_fare && (
-                        <span className="text-rose-400 font-semibold">Insufficient for Pay Now</span>
+                        <span className="text-rose-700 font-semibold">Low balance for Pay Now</span>
                       )}
                     </div>
                   )}

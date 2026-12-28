@@ -100,7 +100,7 @@ export const HistoryPage: React.FC = () => {
       <div className="glass-card rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-900/90 text-slate-400 font-semibold border-b border-slate-800">
+            <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
               <tr>
                 <th className="px-4 py-3.5">Booking</th>
                 <th className="px-4 py-3.5">From → To</th>

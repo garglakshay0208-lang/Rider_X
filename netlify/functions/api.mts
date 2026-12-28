@@ -159,11 +159,29 @@ interface PasswordResetCode {
   used: boolean;
 }
 
+interface StoredWalletRecharge {
+  id: number;
+  user_id: number;
+  amount: number;
+  amount_paise: number;
+  currency: string;
+  provider: string;
+  gateway_order_id: string;
+  gateway_payment_id: string;
+  status: 'created' | 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled';
+  idempotency_key?: string;
+  failure_reason: string;
+  expires_at: string;
+  verified_at: string;
+  created_at: string;
+}
+
 interface StoredWalletTx {
   id: number;
   user_id: number;
   booking_id: number | null;
   booking_code?: string;
+  recharge_id?: number | null;
   tx_type: 'credit' | 'debit' | 'refund' | 'topup';
   category: 'recharge' | 'ride_payment' | 'refund' | 'credit' | 'debit';
   balance_bucket: 'cash' | 'promo';
@@ -184,6 +202,7 @@ interface DbState {
     payment: number;
     ticket: number;
     wallet_tx?: number;
+    recharge?: number;
   };
   users: StoredUser[];
   drivers: StoredDriver[];
@@ -195,6 +214,7 @@ interface DbState {
   tickets: StoredSupportTicket[];
   reset_codes: PasswordResetCode[];
   wallet_txs?: StoredWalletTx[];
+  recharges?: StoredWalletRecharge[];
 }
 
 // ---------- Crypto & JWT Helpers ----------
@@ -1906,6 +1926,10 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       .filter((t) => t.status === 'completed' && t.category === 'refund')
       .reduce((s, t) => s + t.amount, 0);
 
+    const userRecharges = (db.recharges || []).filter((r) => r.user_id === currentUser.id).slice(0, 15);
+    const pendingCount = userRecharges.filter((r) => r.status === 'pending').length;
+    const gwMode = process.env.RIDERX_RAZORPAY_KEY_ID && process.env.RIDERX_RAZORPAY_KEY_SECRET ? 'live' : 'sandbox';
+
     return json(200, {
       balance: currentUser.wallet_balance,
       balance_paise: Math.round(currentUser.wallet_balance * 100),
@@ -1920,25 +1944,193 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         total_spent_paise: Math.round(spent * 100),
         total_refunded: refunded,
         total_refunded_paise: Math.round(refunded * 100),
-        pending_recharges_count: 0,
+        pending_recharges_count: pendingCount,
       },
       gateway: {
-        provider: 'razorpay',
-        mode: 'disabled',
-        configured: false,
-        checkout_key_id: '',
-        webhook_enabled: false,
+        provider: gwMode === 'live' ? 'razorpay' : 'razorpay_sandbox',
+        mode: gwMode,
+        configured: true,
+        checkout_key_id: process.env.RIDERX_RAZORPAY_KEY_ID || '',
+        webhook_enabled: true,
         presets_inr: [100, 500, 1000, 2000],
       },
       transactions: filtered,
-      recharges: [],
+      recharges: userRecharges,
     });
   }
-  if (method === 'POST' && (path === '/passenger/wallet/topup' || path === '/passenger/wallet/recharges')) {
-    return json(503, {
-      error:
-        'Payment gateway credentials are not configured on the static Netlify Blobs demo API. Connect VITE_API_URL to the authoritative C++20 + PostgreSQL 18 backend with Razorpay keys to verify live or sandbox recharges.',
-      code: 'GATEWAY_NOT_CONFIGURED',
+
+  if (method === 'POST' && path === '/passenger/wallet/topup') {
+    return json(403, {
+      error: 'Use /passenger/wallet/recharges checkout so payments are verified before crediting.',
+      code: 'GATEWAY_VERIFICATION_REQUIRED',
+    });
+  }
+
+  if (method === 'POST' && path === '/passenger/wallet/recharges') {
+    const body = await readJsonBody(req);
+    const amt = Number(body.amount || 0);
+    const amtPaise = Math.round(amt * 100);
+    if (!Number.isFinite(amt) || amtPaise < 100 || amtPaise > 5000000) {
+      return json(400, { error: 'Recharge amount must be between INR 1 and INR 50,000.' });
+    }
+    const idemKey = String(req.headers.get('Idempotency-Key') || body.idempotency_key || '').trim();
+    db.recharges = db.recharges || [];
+    db.wallet_txs = db.wallet_txs || [];
+
+    if (idemKey) {
+      const existing = db.recharges.find((r) => r.idempotency_key === idemKey && r.user_id === currentUser.id);
+      if (existing) {
+        return json(200, {
+          idempotent_replay: true,
+          recharge_id: existing.id,
+          order_id: existing.gateway_order_id,
+          amount_paise: existing.amount_paise,
+          amount: existing.amount,
+          currency: 'INR',
+          status: existing.status,
+          mode: process.env.RIDERX_RAZORPAY_KEY_ID ? 'live' : 'sandbox',
+          key_id: process.env.RIDERX_RAZORPAY_KEY_ID || '',
+          expires_at: existing.expires_at,
+        });
+      }
+    }
+
+    db.next_ids.recharge = db.next_ids.recharge || 1;
+    db.next_ids.wallet_tx = db.next_ids.wallet_tx || 1;
+    const now = new Date();
+    const orderId = `order_rx_sbx_${crypto.randomBytes(6).toString('hex')}`;
+    const rid = db.next_ids.recharge++;
+    const rec: StoredWalletRecharge = {
+      id: rid,
+      user_id: currentUser.id,
+      amount: amtPaise / 100,
+      amount_paise: amtPaise,
+      currency: 'INR',
+      provider: 'razorpay_sandbox',
+      gateway_order_id: orderId,
+      gateway_payment_id: '',
+      status: 'pending',
+      idempotency_key: idemKey || undefined,
+      failure_reason: '',
+      expires_at: new Date(now.getTime() + 15 * 60000).toISOString(),
+      verified_at: '',
+      created_at: now.toISOString(),
+    };
+    db.recharges.unshift(rec);
+    db.wallet_txs.unshift({
+      id: db.next_ids.wallet_tx++,
+      user_id: currentUser.id,
+      booking_id: null,
+      recharge_id: rid,
+      tx_type: 'topup',
+      category: 'recharge',
+      balance_bucket: 'cash',
+      status: 'pending',
+      amount: amtPaise / 100,
+      balance_after: currentUser.wallet_balance,
+      description: `Wallet Recharge Pending (${orderId})`,
+      gateway_ref: orderId,
+      created_at: now.toISOString(),
+    });
+    await saveDb(db);
+    return json(201, {
+      recharge_id: rid,
+      order_id: orderId,
+      amount_paise: amtPaise,
+      amount: amtPaise / 100,
+      currency: 'INR',
+      status: 'pending',
+      provider: 'razorpay_sandbox',
+      mode: 'sandbox',
+      key_id: '',
+      expires_at: rec.expires_at,
+    });
+  }
+
+  if (method === 'POST' && (path === '/passenger/wallet/recharges/verify' || path === '/passenger/wallet/recharges/sandbox-complete')) {
+    const body = await readJsonBody(req);
+    const orderId = String(body.order_id || '').trim();
+    const isSandboxRoute = path.endsWith('/sandbox-complete');
+    const outcome = String(body.outcome || (isSandboxRoute ? 'paid' : 'verify')).toLowerCase();
+
+    db.recharges = db.recharges || [];
+    db.wallet_txs = db.wallet_txs || [];
+    const rec = db.recharges.find((r) => r.gateway_order_id === orderId);
+    if (!rec) return json(404, { error: 'Recharge order not found.' });
+    if (rec.user_id !== currentUser.id && currentUser.role !== 'admin') {
+      return json(403, { error: 'Order does not belong to current passenger.' });
+    }
+    if (rec.status === 'paid') {
+      return json(200, {
+        already_processed: true,
+        status: 'paid',
+        balance: currentUser.wallet_balance,
+        balance_paise: Math.round(currentUser.wallet_balance * 100),
+      });
+    }
+
+    const gwSecret = process.env.RIDERX_RAZORPAY_KEY_SECRET || JWT_SECRET;
+    let payId = String(body.payment_id || '').trim();
+    let sig = String(body.signature || '').trim();
+
+    if (isSandboxRoute) {
+      if (process.env.RIDERX_RAZORPAY_KEY_ID && process.env.RIDERX_RAZORPAY_KEY_SECRET) {
+        return json(403, { error: 'Sandbox completion disabled in live mode.' });
+      }
+      if (outcome === 'paid') {
+        payId = `pay_sbx_${crypto.randomBytes(6).toString('hex')}`;
+        sig = crypto.createHmac('sha256', gwSecret).update(`${orderId}|${payId}`).digest('hex');
+      }
+    }
+
+    if (outcome === 'failed' || outcome === 'cancelled') {
+      rec.status = outcome;
+      rec.failure_reason = String(body.failure_reason || `Payment ${outcome}`);
+      const ptx = db.wallet_txs.find((t) => t.recharge_id === rec.id && t.status === 'pending');
+      if (ptx) {
+        ptx.status = outcome;
+        ptx.description = `Wallet Recharge ${outcome}`;
+      }
+      await saveDb(db);
+      return json(200, {
+        status: outcome,
+        balance: currentUser.wallet_balance,
+        balance_paise: Math.round(currentUser.wallet_balance * 100),
+      });
+    }
+
+    const expectedSig = crypto.createHmac('sha256', gwSecret).update(`${orderId}|${payId}`).digest('hex');
+    if (!payId || !sig || sig !== expectedSig) {
+      rec.status = 'failed';
+      rec.failure_reason = 'Payment signature verification failed';
+      const ptx = db.wallet_txs.find((t) => t.recharge_id === rec.id && t.status === 'pending');
+      if (ptx) {
+        ptx.status = 'failed';
+        ptx.description = 'Wallet Recharge failed verification';
+      }
+      await saveDb(db);
+      return json(400, { error: 'Invalid payment signature. Wallet was not credited.', code: 'INVALID_PAYMENT_SIGNATURE' });
+    }
+
+    rec.status = 'paid';
+    rec.gateway_payment_id = payId;
+    rec.verified_at = new Date().toISOString();
+    const nextPaise = Math.round(currentUser.wallet_balance * 100) + rec.amount_paise;
+    currentUser.wallet_balance = nextPaise / 100;
+    const ptx = db.wallet_txs.find((t) => t.recharge_id === rec.id && t.status === 'pending');
+    if (ptx) {
+      ptx.status = 'completed';
+      ptx.balance_after = currentUser.wallet_balance;
+      ptx.gateway_ref = payId;
+      ptx.description = `Wallet Recharge Settled (${payId})`;
+    }
+    await saveDb(db);
+    return json(200, {
+      already_processed: false,
+      status: 'paid',
+      payment_id: payId,
+      balance: currentUser.wallet_balance,
+      balance_paise: nextPaise,
     });
   }
 

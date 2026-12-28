@@ -5,20 +5,6 @@
 @tailwind utilities;
 
 :root,
-:root[data-theme='dark'] {
-  --rx-bg: #0f1115;
-  --rx-surface: #151820;
-  --rx-card: #191d27;
-  --rx-card-solid: #191d27;
-  --rx-border: rgba(250, 204, 21, 0.4);
-  --rx-border-subtle: rgba(148, 163, 184, 0.16);
-  --rx-text: #f3f4f6;
-  --rx-muted: #9ca3af;
-  --rx-accent: #facc15;
-  --rx-accent-fg: #111318;
-  --rx-accent-soft: rgba(250, 204, 21, 0.12);
-}
-
 :root[data-theme='light'] {
   --rx-bg: #f6f7f9;
   --rx-surface: #ffffff;
@@ -31,6 +17,20 @@
   --rx-accent: #facc15;
   --rx-accent-fg: #111827;
   --rx-accent-soft: rgba(250, 204, 21, 0.26);
+}
+
+:root[data-theme='dark'] {
+  --rx-bg: #0f1115;
+  --rx-surface: #151820;
+  --rx-card: #191d27;
+  --rx-card-solid: #191d27;
+  --rx-border: rgba(250, 204, 21, 0.4);
+  --rx-border-subtle: rgba(148, 163, 184, 0.16);
+  --rx-text: #f3f4f6;
+  --rx-muted: #9ca3af;
+  --rx-accent: #facc15;
+  --rx-accent-fg: #111318;
+  --rx-accent-soft: rgba(250, 204, 21, 0.12);
 }
 
 @layer base {

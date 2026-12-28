@@ -77,7 +77,7 @@ export const AdminWalletPanel: React.FC = () => {
       });
       setMsg({
         ok: true,
-        text: `Audited adjustment TX-${res.data.tx_id} recorded. Cash: ${formatINR(res.data.balance)} • Promo: ${formatINR(res.data.promo_balance)}.`,
+        text: `Adjustment TX-${res.data.tx_id} recorded. Cash: ${formatINR(res.data.balance)} • Promo: ${formatINR(res.data.promo_balance)}.`,
       });
       setAdjAmount('');
       setAdjReason('');
@@ -99,36 +99,36 @@ export const AdminWalletPanel: React.FC = () => {
       });
       setMsg({
         ok: true,
-        text: `Controlled refund #${res.data.refund_id} credited ${formatINR(res.data.refund_inr)} cleanly.`,
+        text: `Refund #${res.data.refund_id} credited ${formatINR(res.data.refund_inr)}.`,
       });
       setRefBookingId('');
       setRefReason('');
       await loadFinance();
     } catch (err: any) {
-      setMsg({ ok: false, text: err?.response?.data?.error || 'Controlled refund rejected.' });
+      setMsg({ ok: false, text: err?.response?.data?.error || 'Refund rejected.' });
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="p-5 border-t border-slate-800 space-y-5 bg-slate-950/40">
+    <div className="p-5 border-t border-slate-200 bg-slate-50/70 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-sm font-bold text-white flex items-center gap-2">
-            <Wallet className="w-4 h-4 text-amber-400" />
-            Wallet Reconciliation, Audited Adjustments &amp; Controlled Refunds
+          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <Wallet className="w-4 h-4 text-amber-500" />
+            Wallet Reconciliation &amp; Refunds
           </h3>
-          <p className="text-xs text-slate-400">
-            Requires Finance/Super Admin RBAC + recent MFA (&le;5 min). Every action writes immutable audit logs.
+          <p className="text-xs text-slate-600">
+            Audited adjustments and controlled refunds require finance approval and recent MFA.
           </p>
         </div>
         <button
           type="button"
           onClick={loadFinance}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:text-white"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
         >
-          <RefreshCw className="w-3.5 h-3.5" /> Run Reconciliation
+          <RefreshCw className="w-3.5 h-3.5 text-sky-600" /> Run Reconciliation
         </button>
       </div>
 
@@ -136,8 +136,8 @@ export const AdminWalletPanel: React.FC = () => {
         <div
           className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
             msg.ok
-              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-              : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
           }`}
         >
           {msg.text}
@@ -146,23 +146,25 @@ export const AdminWalletPanel: React.FC = () => {
 
       {reconcile && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-3.5">
-            <div className="text-slate-400">Wallets Reconciled</div>
-            <div className="mt-1 font-mono text-xl font-bold text-white">{reconcile.reconciled_wallets}</div>
+          <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+            <div className="text-slate-500">Wallets Checked</div>
+            <div className="mt-1 font-mono text-xl font-bold text-slate-900">
+              {reconcile.reconciled_wallets}
+            </div>
           </div>
-          <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-3.5">
-            <div className="text-slate-400">Ledger Discrepancies</div>
+          <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+            <div className="text-slate-500">Discrepancies</div>
             <div
               className={`mt-1 font-mono text-xl font-bold ${
-                reconcile.discrepancy_count === 0 ? 'text-emerald-400' : 'text-rose-400'
+                reconcile.discrepancy_count === 0 ? 'text-emerald-700' : 'text-rose-700'
               }`}
             >
               {reconcile.discrepancy_count}
             </div>
           </div>
-          <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-3.5">
-            <div className="text-slate-400">Settled / Pending Recharges</div>
-            <div className="mt-1 font-mono text-sm font-bold text-cyan-300">
+          <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+            <div className="text-slate-500">Gateway Recharges</div>
+            <div className="mt-1 font-mono text-sm font-bold text-sky-700">
               Paid: {reconcile.gateway_recharges?.paid?.count ?? 0} • Pending:{' '}
               {reconcile.gateway_recharges?.pending?.count ?? 0} • Failed:{' '}
               {reconcile.gateway_recharges?.failed?.count ?? 0}
@@ -172,15 +174,18 @@ export const AdminWalletPanel: React.FC = () => {
       )}
 
       {reconcile && reconcile.discrepancy_count > 0 && (
-        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200 flex items-center gap-2">
-          <ShieldAlert className="w-4 h-4 shrink-0" />
-          Warning: {reconcile.discrepancy_count} wallet(s) show ledger drift. Inspect before settling payouts.
+        <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 flex items-center gap-2">
+          <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+          Warning: {reconcile.discrepancy_count} wallet(s) show ledger drift.
         </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <form onSubmit={handleAdjust} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2.5 text-xs">
-          <div className="font-bold text-slate-200">Audited Wallet Adjustment</div>
+        <form
+          onSubmit={handleAdjust}
+          className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5 text-xs"
+        >
+          <div className="font-bold text-slate-900">Audited Wallet Adjustment</div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <input
               type="number"
@@ -188,12 +193,12 @@ export const AdminWalletPanel: React.FC = () => {
               placeholder="User ID"
               value={adjUserId}
               onChange={(e) => setAdjUserId(e.target.value)}
-              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+              className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
             />
             <select
               value={adjBucket}
               onChange={(e) => setAdjBucket(e.target.value as 'cash' | 'promo')}
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
+              className="rounded border border-slate-300 bg-white px-2 py-1.5 text-slate-900"
             >
               <option value="cash">Cash</option>
               <option value="promo">Promo</option>
@@ -201,7 +206,7 @@ export const AdminWalletPanel: React.FC = () => {
             <select
               value={adjDir}
               onChange={(e) => setAdjDir(e.target.value as 'credit' | 'debit')}
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
+              className="rounded border border-slate-300 bg-white px-2 py-1.5 text-slate-900"
             >
               <option value="credit">Credit</option>
               <option value="debit">Debit</option>
@@ -213,58 +218,61 @@ export const AdminWalletPanel: React.FC = () => {
               placeholder="INR"
               value={adjAmount}
               onChange={(e) => setAdjAmount(e.target.value)}
-              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+              className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
             />
           </div>
           <input
             required
-            placeholder="Mandatory audit reason (min 5 chars)"
+            placeholder="Reason (min 5 chars)"
             value={adjReason}
             onChange={(e) => setAdjReason(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
           />
           <button
             type="submit"
             disabled={busy}
-            className="rounded-lg bg-amber-500 px-3.5 py-1.5 font-bold text-slate-950 disabled:opacity-50"
+            className="rounded-lg bg-yellow-400 hover:bg-yellow-300 px-3.5 py-1.5 font-bold text-slate-900 disabled:opacity-50"
           >
-            Record Audited Adjustment
+            Record Adjustment
           </button>
         </form>
 
-        <form onSubmit={handleRefundBooking} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2.5 text-xs">
-          <div className="font-bold text-slate-200 flex items-center gap-1.5">
-            <RotateCcw className="w-3.5 h-3.5 text-cyan-400" /> Controlled Dispute Refund
+        <form
+          onSubmit={handleRefundBooking}
+          className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5 text-xs"
+        >
+          <div className="font-bold text-slate-900 flex items-center gap-1.5">
+            <RotateCcw className="w-3.5 h-3.5 text-sky-600" /> Issue Controlled Refund
           </div>
           <input
             type="number"
             required
-            placeholder="Booking ID (integer)"
+            placeholder="Booking ID"
             value={refBookingId}
             onChange={(e) => setRefBookingId(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
           />
           <input
             required
-            placeholder="Approved refund justification (min 5 chars)"
+            placeholder="Refund reason (min 5 chars)"
             value={refReason}
             onChange={(e) => setRefReason(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
           />
           <button
             type="submit"
             disabled={busy}
-            className="rounded-lg bg-cyan-500 px-3.5 py-1.5 font-bold text-slate-950 disabled:opacity-50"
+            className="rounded-lg bg-sky-500 hover:bg-sky-600 px-3.5 py-1.5 font-bold text-white disabled:opacity-50"
           >
-            Issue Controlled Refund (Duplicate-Safe)
+            Issue Refund
           </button>
         </form>
       </div>
 
       {txs.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-slate-800">
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-900 text-slate-400 uppercase border-b border-slate-800">
+            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
               <tr>
                 <th className="px-3 py-2.5">TX ID</th>
                 <th className="px-3 py-2.5">User</th>
@@ -274,22 +282,22 @@ export const AdminWalletPanel: React.FC = () => {
                 <th className="px-3 py-2.5">Time</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-slate-200">
               {txs.slice(0, 20).map((t) => (
-                <tr key={t.id} className="hover:bg-slate-900/40">
-                  <td className="px-3 py-2 font-mono text-cyan-300">TX-{t.id}</td>
-                  <td className="px-3 py-2 text-white">
+                <tr key={t.id} className="hover:bg-slate-50">
+                  <td className="px-3 py-2 font-mono text-sky-700">TX-{t.id}</td>
+                  <td className="px-3 py-2 text-slate-900">
                     {t.user_name} <span className="text-slate-500">(#{t.user_id})</span>
                   </td>
-                  <td className="px-3 py-2 text-slate-300">
+                  <td className="px-3 py-2 text-slate-700">
                     {t.category} ({t.balance_bucket})
                   </td>
-                  <td className="px-3 py-2 font-mono font-bold text-emerald-300">
+                  <td className="px-3 py-2 font-mono font-bold text-emerald-700">
                     {t.tx_type === 'debit' ? '-' : '+'}
                     {formatINR(t.amount)}
                   </td>
-                  <td className="px-3 py-2 uppercase text-[10px] font-bold text-slate-200">{t.status}</td>
-                  <td className="px-3 py-2 text-slate-400">{formatDateTime(t.created_at)}</td>
+                  <td className="px-3 py-2 capitalize font-semibold text-slate-700">{t.status}</td>
+                  <td className="px-3 py-2 text-slate-500">{formatDateTime(t.created_at)}</td>
                 </tr>
               ))}
             </tbody>

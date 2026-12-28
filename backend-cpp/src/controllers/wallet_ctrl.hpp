@@ -381,6 +381,66 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
         }
     });
 
+    // 4b. SERVER-SIGNED SANDBOX CHECKOUT COMPLETION (Only active in Sandbox Test Mode, never in Live/Production!)
+    CROW_ROUTE(app, "/api/passenger/wallet/recharges/sandbox-complete").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        if (ctx.config.payment_mode != "sandbox") {
+            return riderx::middleware::json_res(403, {
+                {"error", "Sandbox checkout completion is disabled outside sandbox mode."},
+                {"code", "SANDBOX_DISABLED"}
+            });
+        }
+        try {
+            auto body = nlohmann::json::parse(req.body);
+            std::string order_id = riderx::validators::trim(body.at("order_id").get<std::string>());
+            std::string outcome = riderx::validators::to_lower(riderx::validators::trim(body.value("outcome", "paid")));
+            if (outcome != "paid" && outcome != "failed" && outcome != "cancelled") {
+                return riderx::middleware::json_res(400, {{"error", "Outcome must be paid, failed, or cancelled."}});
+            }
+
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            auto r = tx.exec(
+                "SELECT id, user_id, status, expires_at < NOW() AS is_expired "
+                "FROM wallet_recharges WHERE gateway_order_id = $1 FOR UPDATE",
+                pqxx::params{order_id}
+            );
+            if (r.empty()) return riderx::middleware::json_res(404, {{"error", "Recharge order not found."}});
+            if (r[0]["user_id"].as<int>() != claims->user_id && claims->role != "admin") {
+                return riderx::middleware::json_res(403, {{"error", "Order does not belong to current passenger."}});
+            }
+            if (r[0]["is_expired"].as<bool>()) {
+                auto res = riderx::services::settle_recharge_order(tx, order_id, "", "", "expired", "Sandbox order expired");
+                tx.commit();
+                return riderx::middleware::json_res(400, {{"error", "Recharge order expired."}, {"status", res.status}});
+            }
+
+            std::string sbx_secret = !ctx.config.razorpay_key_secret.empty()
+                ? ctx.config.razorpay_key_secret
+                : ctx.config.razorpay_webhook_secret;
+            std::string sbx_pay_id = "pay_sbx_" + riderx::security::random_hex(6);
+            std::string sbx_sig = (outcome == "paid" && !sbx_secret.empty())
+                ? riderx::services::hmac_sha256_hex_str(sbx_secret, order_id + "|" + sbx_pay_id)
+                : "";
+            std::string reason = (outcome == "failed")
+                ? "Simulated payment failure in sandbox checkout"
+                : ((outcome == "cancelled") ? "Cancelled by user in sandbox checkout" : "");
+
+            auto res = riderx::services::settle_recharge_order(tx, order_id, sbx_pay_id, sbx_sig, outcome, reason);
+            tx.commit();
+            return riderx::middleware::json_res(200, {
+                {"already_processed", res.already_processed},
+                {"status", res.status},
+                {"payment_id", sbx_pay_id},
+                {"balance", riderx::services::paise_to_inr(res.balance_paise)},
+                {"balance_paise", res.balance_paise}
+            });
+        } catch (const std::exception& ex) {
+            return riderx::middleware::json_res(400, {{"error", std::string("Sandbox completion failed: ") + ex.what()}});
+        }
+    });
+
     // 5. AUTHORITATIVE RAZORPAY WEBHOOK (Webhook HMAC-SHA256 Authenticated, Idempotent Replay Safe)
     CROW_ROUTE(app, "/api/payments/razorpay/webhook").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
         if (ctx.config.razorpay_webhook_secret.empty()) {
