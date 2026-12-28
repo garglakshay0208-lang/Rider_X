@@ -417,8 +417,16 @@ def run_wallet_suite() -> None:
             rec_final = client.get("/api/admin/wallet/reconcile", headers=ahdr).json()
             assert rec_final["discrepancy_count"] == 0, rec_final
 
-        # Cancel any passenger ride cleanly so driver availability stays healthy
-        if admin_tok:
+            # Release fleet driver cleanly by cancelling ride2 and checking post-refund reconciliation
+            rel = client.post(
+                f"/api/rides/{ride2.json()['ride']['id']}/cancel",
+                headers=hdr,
+                json={"reason": "Release fleet driver after test"},
+            )
+            assert rel.status_code == 200, rel.text
+            rec_rel = client.get("/api/admin/wallet/reconcile", headers=ahdr).json()
+            assert rec_rel["discrepancy_count"] == 0, rec_rel
+
             print("Admin Reconciliation, Duplicate Refund Prevention & 20% Promo Split Verified!")
 
     print("ALL WALLET FINANCIAL, GATEWAY, REFUND & CONCURRENCY TESTS PASSED!")
