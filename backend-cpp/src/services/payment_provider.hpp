@@ -1,18 +1,25 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <pqxx/pqxx>
 #include <string>
+
 #include "../security/crypto.hpp"
+#include "wallet_ledger.hpp"
 
 namespace riderx::services {
 
 struct PaymentResult {
     bool ok = false;
-    bool webhook_verified = false;
-    std::string status = "initiated"; // initiated | completed | failed
-    std::string provider = "cash_ledger";
+    std::string provider;
+    std::string status; // completed | initiated | failed
     std::string transaction_ref;
+    bool webhook_verified = false;
+    int64_t cash_applied_paise = 0;
+    int64_t promo_applied_paise = 0;
+    int64_t cash_balance_after_paise = 0;
     std::string error;
 };
 
@@ -21,110 +28,81 @@ public:
     virtual ~IPaymentProvider() = default;
     virtual PaymentResult process(
         pqxx::work& tx,
-        int user_id,
+        int passenger_user_id,
         int booking_id,
+        int payment_id,
         const std::string& booking_code,
-        double amount,
+        double amount_inr,
         const std::string& upi_id,
-        const std::string& webhook_secret
+        const std::string& webhook_secret,
+        const std::string& idempotency_key
     ) = 0;
 };
 
-class CashPaymentProvider : public IPaymentProvider {
+class CashPaymentProvider final : public IPaymentProvider {
 public:
     PaymentResult process(
-        pqxx::work&,
-        int,
-        int,
-        const std::string& booking_code,
-        double,
-        const std::string&,
-        const std::string&
+        pqxx::work&, int, int, int, const std::string& booking_code, double amount_inr,
+        const std::string&, const std::string&, const std::string&
     ) override {
-        PaymentResult res;
-        res.ok = true;
-        res.webhook_verified = false;
-        res.status = "completed";
-        res.provider = "cash_handover";
-        res.transaction_ref = "CASH-" + booking_code + "-" + riderx::security::random_hex(2);
-        return res;
+        return {
+            true, "cash_ledger", "completed",
+            "CASH-" + booking_code + "-" + riderx::security::random_hex(3),
+            false, inr_to_paise(amount_inr), 0, 0, ""
+        };
     }
 };
 
-class WalletPaymentProvider : public IPaymentProvider {
+class WalletPaymentProvider final : public IPaymentProvider {
 public:
     PaymentResult process(
         pqxx::work& tx,
-        int user_id,
+        int passenger_user_id,
         int booking_id,
+        int payment_id,
         const std::string& booking_code,
-        double amount,
+        double amount_inr,
         const std::string&,
-        const std::string&
+        const std::string&,
+        const std::string& idempotency_key
     ) override {
-        PaymentResult res;
-        res.provider = "riderx_wallet";
-
-        auto w = tx.exec(
-            "SELECT id, balance FROM wallets WHERE user_id = $1 FOR UPDATE",
-            pqxx::params{user_id}
+        int64_t fare_paise = inr_to_paise(amount_inr);
+        std::string tx_ref = "WAL-" + booking_code + "-" + riderx::security::random_hex(4);
+        auto debit = debit_wallet_for_ride(
+            tx, passenger_user_id, booking_id, payment_id, fare_paise,
+            "Ride fare settled via Rider X Wallet (" + booking_code + ")",
+            tx_ref, idempotency_key
         );
-        if (w.empty()) {
-            res.error = "Wallet account not initialized.";
-            return res;
+        if (!debit.ok) {
+            return {
+                false, "riderx_wallet", "failed", "", false,
+                debit.cash_applied_paise, debit.promo_applied_paise,
+                debit.cash_balance_after_paise, debit.error
+            };
         }
-        int wallet_id = w[0]["id"].as<int>();
-        double balance = w[0]["balance"].as<double>();
-        if (balance < amount) {
-            res.error = "Insufficient wallet balance for this ride.";
-            return res;
-        }
-
-        double next_bal = balance - amount;
-        tx.exec(
-            "UPDATE wallets SET balance = $2, updated_at = NOW() WHERE id = $1",
-            pqxx::params{wallet_id, next_bal}
-        );
-        tx.exec(
-            "INSERT INTO wallet_transactions (wallet_id, booking_id, tx_type, amount, balance_after, description) "
-            "VALUES ($1, $2, 'debit', $3, $4, $5)",
-            pqxx::params{wallet_id, booking_id, amount, next_bal, "Ride payment for " + booking_code}
-        );
-
-        res.ok = true;
-        res.webhook_verified = true;
-        res.status = "completed";
-        res.transaction_ref = "WLT-" + booking_code + "-" + riderx::security::random_hex(2);
-        return res;
+        return {
+            true, "riderx_wallet", "completed", tx_ref, true,
+            debit.cash_applied_paise, debit.promo_applied_paise,
+            debit.cash_balance_after_paise, ""
+        };
     }
 };
 
-class GatewayWebhookProvider : public IPaymentProvider {
+/**
+ * External UPI / Card Gateway adapter: initiates pending payment settled ONLY by HMAC-SHA256 webhook.
+ */
+class GatewayWebhookProvider final : public IPaymentProvider {
 public:
     PaymentResult process(
-        pqxx::work&,
-        int,
-        int,
-        const std::string& booking_code,
-        double,
-        const std::string&,
-        const std::string& webhook_secret
+        pqxx::work&, int, int, int, const std::string& booking_code, double amount_inr,
+        const std::string& upi_id, const std::string&, const std::string&
     ) override {
-        PaymentResult res;
-        res.provider = "upi_gateway";
-        if (webhook_secret.empty()) {
-            // Never claim live UPI payment settled without configured gateway credentials + webhook callback
-            res.ok = true;
-            res.webhook_verified = false;
-            res.status = "initiated";
-            res.transaction_ref = "UPI-PENDING-" + booking_code + "-" + riderx::security::random_hex(2);
-            return res;
-        }
-        res.ok = true;
-        res.webhook_verified = false;
-        res.status = "initiated";
-        res.transaction_ref = "UPI-ORD-" + booking_code + "-" + riderx::security::random_hex(3);
-        return res;
+        std::string ref = "GW-" + booking_code + "-" + riderx::security::random_hex(4);
+        if (!upi_id.empty()) ref += "-UPI";
+        return {
+            true, "razorpay_upi", "initiated", ref, false,
+            inr_to_paise(amount_inr), 0, 0, ""
+        };
     }
 };
 

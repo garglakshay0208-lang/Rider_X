@@ -272,12 +272,67 @@ export interface ExpenseAnalytics {
 
 export interface WalletTransaction {
   id: number;
-  tx_type: 'credit' | 'debit' | 'refund';
+  tx_type: 'credit' | 'debit' | 'refund' | 'topup';
+  category?: 'credit' | 'debit' | 'recharge' | 'ride_payment' | 'refund' | 'promo_credit' | 'promo_expiry' | 'admin_adjustment';
+  balance_bucket?: 'cash' | 'promo';
+  status?: 'pending' | 'completed' | 'failed' | 'cancelled';
   amount: number;
+  amount_paise?: number;
   balance_after: number;
+  balance_after_paise?: number;
   description: string;
   booking_id: number | null;
+  booking_code?: string;
+  payment_id?: number | null;
+  recharge_id?: number | null;
+  refund_id?: number | null;
+  gateway_ref?: string;
+  metadata?: Record<string, unknown>;
   created_at: string;
+}
+
+export interface WalletRechargeOrder {
+  id: number;
+  gateway_order_id: string;
+  gateway_payment_id: string;
+  amount: number;
+  amount_paise: number;
+  currency: string;
+  provider: string;
+  status: 'created' | 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled';
+  failure_reason: string;
+  expires_at: string;
+  verified_at: string;
+  created_at: string;
+}
+
+export interface WalletDashboardData {
+  balance: number;
+  balance_paise?: number;
+  promo_balance?: number;
+  promo_balance_paise?: number;
+  promo_expires_at?: string;
+  promo_rule?: string;
+  currency: string;
+  summary?: {
+    total_added: number;
+    total_added_paise: number;
+    total_spent: number;
+    total_spent_paise: number;
+    total_refunded: number;
+    total_refunded_paise: number;
+    pending_recharges_count: number;
+  };
+  gateway?: {
+    provider: string;
+    mode: 'disabled' | 'sandbox' | 'live';
+    configured: boolean;
+    checkout_key_id: string;
+    webhook_enabled: boolean;
+    presets_inr: number[];
+  };
+  transactions: WalletTransaction[];
+  recharges?: WalletRechargeOrder[];
 }
 
 export interface AppNotification {

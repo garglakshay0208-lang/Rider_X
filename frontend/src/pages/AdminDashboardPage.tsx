@@ -11,6 +11,7 @@ import { api, formatDateTime, formatINR } from '../api';
 import { Ride } from '../types';
 import { AdminOpsPanels } from '../components/AdminOpsPanels';
 import { AdminSecurityPanel } from '../components/AdminSecurityPanel';
+import { AdminWalletPanel } from '../components/AdminWalletPanel';
 
 interface AdminOverview {
   kpis: {
@@ -380,35 +381,38 @@ export const AdminDashboardPage: React.FC = () => {
         )}
 
         {tab === 'payments' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-900/90 text-slate-400 uppercase border-b border-slate-800">
-                <tr>
-                  <th className="px-4 py-3.5">Transaction Ref</th>
-                  <th className="px-4 py-3.5">Booking</th>
-                  <th className="px-4 py-3.5">Passenger</th>
-                  <th className="px-4 py-3.5">Method & Timing</th>
-                  <th className="px-4 py-3.5">Amount</th>
-                  <th className="px-4 py-3.5">Paid At</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {data.payments.map((p) => (
-                  <tr key={p.id} className="hover:bg-slate-900/40">
-                    <td className="px-4 py-3.5 font-mono text-cyan-300">{p.transaction_ref}</td>
-                    <td className="px-4 py-3.5 font-mono font-bold text-white">{p.booking_code}</td>
-                    <td className="px-4 py-3.5 text-slate-200">{p.passenger_name}</td>
-                    <td className="px-4 py-3.5 uppercase text-slate-300">
-                      {p.method} • {p.payment_timing.replace('_', '-')}
-                    </td>
-                    <td className="px-4 py-3.5 font-mono font-bold text-emerald-400">
-                      {formatINR(p.amount)}
-                    </td>
-                    <td className="px-4 py-3.5 text-slate-400">{formatDateTime(p.paid_at)}</td>
+          <div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-900/90 text-slate-400 uppercase border-b border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3.5">Transaction Ref</th>
+                    <th className="px-4 py-3.5">Booking</th>
+                    <th className="px-4 py-3.5">Passenger</th>
+                    <th className="px-4 py-3.5">Method & Timing</th>
+                    <th className="px-4 py-3.5">Amount</th>
+                    <th className="px-4 py-3.5">Paid At</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {data.payments.map((p) => (
+                    <tr key={p.id} className="hover:bg-slate-900/40">
+                      <td className="px-4 py-3.5 font-mono text-cyan-300">{p.transaction_ref}</td>
+                      <td className="px-4 py-3.5 font-mono font-bold text-white">{p.booking_code}</td>
+                      <td className="px-4 py-3.5 text-slate-200">{p.passenger_name}</td>
+                      <td className="px-4 py-3.5 uppercase text-slate-300">
+                        {p.method} • {p.payment_timing.replace('_', '-')}
+                      </td>
+                      <td className="px-4 py-3.5 font-mono font-bold text-emerald-400">
+                        {formatINR(p.amount)}
+                      </td>
+                      <td className="px-4 py-3.5 text-slate-400">{formatDateTime(p.paid_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <AdminWalletPanel />
           </div>
         )}
 

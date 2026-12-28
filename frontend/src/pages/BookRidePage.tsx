@@ -58,19 +58,27 @@ export const BookRidePage: React.FC = () => {
     return d.toISOString().slice(0, 16);
   });
   const [paymentTiming, setPaymentTiming] = useState<'post_ride' | 'pre_ride'>('post_ride');
-  const [paymentMethod, setPaymentMethod] = useState<'upi' | 'cash'>('upi');
+  const [paymentMethod, setPaymentMethod] = useState<'upi' | 'wallet' | 'cash'>('upi');
+  const [walletBalance, setWalletBalance] = useState<number>(0);
+  const [promoBalance, setPromoBalance] = useState<number>(0);
   const [upiId, setUpiId] = useState('');
   const [bookingBusy, setBookingBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    Promise.all([api.get('/vehicles'), api.get('/locations')]).then(([vRes, lRes]) => {
-      const vList: VehicleCategory[] = vRes.data.vehicles || [];
-      setVehicles(vList);
-      const defaultCar = vList.find((v) => v.slug === 'car-5') || vList[0];
-      if (defaultCar) setSelectedVehicle(defaultCar);
-      setLocations(lRes.data.locations || []);
-    });
+    Promise.all([api.get('/vehicles'), api.get('/locations'), api.get('/passenger/wallet').catch(() => null)]).then(
+      ([vRes, lRes, wRes]) => {
+        const vList: VehicleCategory[] = vRes.data.vehicles || [];
+        setVehicles(vList);
+        const defaultCar = vList.find((v) => v.slug === 'car-5') || vList[0];
+        if (defaultCar) setSelectedVehicle(defaultCar);
+        setLocations(lRes.data.locations || []);
+        if (wRes?.data) {
+          setWalletBalance(Number(wRes.data.balance ?? 0));
+          setPromoBalance(Number(wRes.data.promo_balance ?? 0));
+        }
+      }
+    );
   }, []);
 
   const runAnalysis = async (veh = selectedVehicle, p = pickup, d = drop, hr = departureHour) => {
@@ -654,7 +662,7 @@ export const BookRidePage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {(['upi', 'cash'] as const).map((m) => (
+                    {(['wallet', 'upi', 'cash'] as const).map((m) => (
                       <button
                         key={m}
                         type="button"
@@ -665,10 +673,24 @@ export const BookRidePage: React.FC = () => {
                             : 'border-slate-800 bg-slate-900 text-slate-400'
                         }`}
                       >
-                        {m}
+                        {m === 'wallet' ? 'Rider X Wallet' : m}
                       </button>
                     ))}
                   </div>
+                  {paymentMethod === 'wallet' && (
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-[11px] flex items-center justify-between">
+                      <span className="text-slate-300">
+                        Available Cash: <strong className="text-emerald-300">{formatINR(walletBalance)}</strong>
+                        {promoBalance > 0 && (
+                          <span className="text-amber-300 ml-1.5">• Promo: {formatINR(promoBalance)}</span>
+                        )}
+                      </span>
+                      {walletBalance + Math.min(promoBalance, selectedRoute.estimated_fare * 0.2) <
+                        selectedRoute.estimated_fare && (
+                        <span className="text-rose-400 font-semibold">Insufficient for Pay Now</span>
+                      )}
+                    </div>
+                  )}
                   {paymentMethod === 'upi' && paymentTiming === 'pre_ride' && (
                     <input
                       value={upiId}

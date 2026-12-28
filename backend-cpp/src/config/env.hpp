@@ -20,6 +20,10 @@ struct AppConfig {
     std::string ai_service_url;
     std::string allowed_origins;
     std::string payment_webhook_secret;
+    std::string razorpay_key_id;
+    std::string razorpay_key_secret;
+    std::string razorpay_webhook_secret;
+    std::string payment_mode; // "disabled" | "sandbox" | "live"
     std::string admin_bootstrap_secret;
     std::string demo_driver_password;
     bool seed_demo_fleet;
@@ -39,6 +43,22 @@ struct AppConfig {
         cfg.ai_service_url = get_env("RIDERX_AI_URL", "http://127.0.0.1:8011");
         cfg.allowed_origins = get_env("RIDERX_ALLOWED_ORIGINS", "http://127.0.0.1:5175,http://localhost:5175,https://riderx-smart-mobility.netlify.app");
         cfg.payment_webhook_secret = get_env("RIDERX_PAYMENT_WEBHOOK_SECRET", "");
+        cfg.razorpay_key_id = get_env("RIDERX_RAZORPAY_KEY_ID", "");
+        cfg.razorpay_key_secret = get_env("RIDERX_RAZORPAY_KEY_SECRET", "");
+        cfg.razorpay_webhook_secret = get_env("RIDERX_RAZORPAY_WEBHOOK_SECRET", cfg.payment_webhook_secret);
+
+        std::string raw_pmode = get_env("RIDERX_PAYMENT_MODE", "");
+        if (raw_pmode == "live" && !cfg.razorpay_key_id.empty() && !cfg.razorpay_key_secret.empty()) {
+            cfg.payment_mode = "live";
+        } else if (raw_pmode == "sandbox" && (!cfg.razorpay_key_secret.empty() || !cfg.razorpay_webhook_secret.empty())) {
+            cfg.payment_mode = "sandbox";
+        } else if (!cfg.razorpay_key_id.empty() && !cfg.razorpay_key_secret.empty()) {
+            cfg.payment_mode = (cfg.razorpay_key_id.rfind("rzp_live_", 0) == 0 && is_prod) ? "live" : "sandbox";
+        } else if (!is_prod && !cfg.razorpay_webhook_secret.empty()) {
+            cfg.payment_mode = "sandbox";
+        } else {
+            cfg.payment_mode = "disabled";
+        }
         cfg.admin_bootstrap_secret = get_env("RIDERX_ADMIN_BOOTSTRAP_SECRET", "");
         cfg.demo_driver_password = get_env("RIDERX_DEMO_DRIVER_PASS", is_prod ? "" : "driver123");
         cfg.seed_demo_fleet = get_env("RIDERX_SEED_DEMO_FLEET", is_prod ? "false" : "true") == "true";

@@ -7,6 +7,7 @@
 #include "../src/security/rate_limiter.hpp"
 #include "../src/security/totp.hpp"
 #include "../src/services/fare_calculator.hpp"
+#include "../src/services/wallet_service.hpp"
 #include "../src/validators/validators.hpp"
 
 namespace {
@@ -119,6 +120,55 @@ void test_totp_and_aes_gcm_mfa() {
     std::cout << "[PASS] test_totp_and_aes_gcm_mfa\n";
 }
 
+void test_wallet_paise_gateway_and_refunds() {
+    assert(riderx::services::inr_to_paise(199.95) == 19995);
+    assert(riderx::services::inr_to_paise(-10.0) == 0);
+    assert(std::abs(riderx::services::paise_to_inr(25050) - 250.50) < 0.0001);
+
+    // Razorpay HMAC-SHA256 signature verification
+    const std::string rzp_sec = "rzp_test_secret_abc123";
+    const std::string ord = "order_rx_sbx_001";
+    const std::string pay = "pay_rx_sbx_999";
+    std::string valid_sig = riderx::services::hmac_sha256_hex_str(rzp_sec, ord + "|" + pay);
+    assert(riderx::services::verify_razorpay_payment_signature(rzp_sec, ord, pay, valid_sig));
+    assert(!riderx::services::verify_razorpay_payment_signature(rzp_sec, ord, pay, "deadbeef"));
+    assert(!riderx::services::verify_razorpay_payment_signature("", ord, pay, valid_sig));
+
+    // Webhook signature check
+    const std::string wh_sec = "wh_secret_123";
+    const std::string raw = R"({"event":"payment.captured","payload":{}})";
+    std::string wh_sig = riderx::services::hmac_sha256_hex_str(wh_sec, raw);
+    assert(riderx::services::verify_razorpay_webhook_signature(wh_sec, raw, wh_sig));
+    assert(!riderx::services::verify_razorpay_webhook_signature(wh_sec, raw + " ", wh_sig));
+
+    // Promotional credit split (max 20% cap per ride)
+    // Fare 500 INR (50000p), Cash 420 INR (42000p), Promo 200 INR (20000p) active -> max promo 100 INR (10000p), cash 400 INR (40000p)
+    auto split1 = riderx::services::compute_wallet_split(50000, 42000, 20000, true);
+    assert(split1.sufficient);
+    assert(split1.promo_applied_paise == 10000);
+    assert(split1.cash_applied_paise == 40000);
+
+    // Expired promo -> cannot offset fare, cash 42000 < 50000 -> insufficient
+    auto split2 = riderx::services::compute_wallet_split(50000, 42000, 20000, false);
+    assert(!split2.sufficient);
+    assert(split2.promo_applied_paise == 0);
+
+    // Cancellation refund policy
+    auto r1 = riderx::services::evaluate_cancellation_refund(43000, "DRIVER_ASSIGNED", 10);
+    assert(r1.eligible && r1.refund_paise == 43000 && r1.cancellation_fee_paise == 0);
+
+    auto r2 = riderx::services::evaluate_cancellation_refund(43000, "ACCEPTED", 60); // within 180s grace
+    assert(r2.eligible && r2.refund_paise == 43000 && r2.cancellation_fee_paise == 0);
+
+    auto r3 = riderx::services::evaluate_cancellation_refund(43000, "ACCEPTED", 400); // after grace: 10% of 43000 = 4300 fee -> 38700 refund
+    assert(r3.eligible && r3.cancellation_fee_paise == 4300 && r3.refund_paise == 38700);
+
+    auto r4 = riderx::services::evaluate_cancellation_refund(43000, "RIDE_STARTED", 600);
+    assert(!r4.eligible && r4.refund_paise == 0);
+
+    std::cout << "[PASS] test_wallet_paise_gateway_and_refunds\n";
+}
+
 } // namespace
 
 int main() {
@@ -129,6 +179,7 @@ int main() {
     test_validators();
     test_authoritative_fare_breakdown();
     test_totp_and_aes_gcm_mfa();
-    std::cout << "ALL 7 C++ UNIT TEST SUITES PASSED\n";
+    test_wallet_paise_gateway_and_refunds();
+    std::cout << "ALL 8 C++ UNIT TEST SUITES PASSED\n";
     return 0;
 }

@@ -7,6 +7,8 @@ Run when Postgres, ai-service (:8011), and riderx_server (:8085) are active.
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
+import hmac
 import os
 import uuid
 
@@ -183,11 +185,21 @@ def run_integration_suite() -> None:
         assert pay1.json()["transaction_ref"] == pay2.json()["transaction_ref"]
         assert pay1.json()["ride"]["status"] == "PAYMENT_COMPLETED"
 
-        # 6. Wallet Topup -> Wallet Payment -> Cancel -> Refund Verification
-        topup = client.post(
-            "/api/passenger/wallet/topup",
-            headers={"Authorization": f"Bearer {tok2}"},
+        # 6. Wallet Gateway Order -> HMAC Verify -> Wallet Payment -> Cancel -> Refund Verification
+        rec = client.post(
+            "/api/passenger/wallet/recharges",
+            headers={"Authorization": f"Bearer {tok2}", "Idempotency-Key": f"e2e-rec-{suffix}"},
             json={"amount": 2500.0},
+        )
+        assert rec.status_code == 201, rec.text
+        order_id = rec.json()["order_id"]
+        pay_id = f"pay_e2e_{suffix}"
+        rzp_secret = os.environ.get("RIDERX_RAZORPAY_KEY_SECRET", os.environ.get("RIDERX_PAYMENT_WEBHOOK_SECRET", "dev_sandbox_webhook_secret_32bytes"))
+        sig = hmac.new(rzp_secret.encode(), f"{order_id}|{pay_id}".encode(), hashlib.sha256).hexdigest()
+        topup = client.post(
+            "/api/passenger/wallet/recharges/verify",
+            headers={"Authorization": f"Bearer {tok2}"},
+            json={"order_id": order_id, "payment_id": pay_id, "signature": sig},
         )
         assert topup.status_code == 200, topup.text
         bal_before = topup.json()["balance"]

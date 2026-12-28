@@ -159,6 +159,22 @@ interface PasswordResetCode {
   used: boolean;
 }
 
+interface StoredWalletTx {
+  id: number;
+  user_id: number;
+  booking_id: number | null;
+  booking_code?: string;
+  tx_type: 'credit' | 'debit' | 'refund' | 'topup';
+  category: 'recharge' | 'ride_payment' | 'refund' | 'credit' | 'debit';
+  balance_bucket: 'cash' | 'promo';
+  status: 'completed' | 'pending' | 'failed' | 'cancelled';
+  amount: number;
+  balance_after: number;
+  description: string;
+  gateway_ref: string;
+  created_at: string;
+}
+
 interface DbState {
   next_ids: {
     user: number;
@@ -167,6 +183,7 @@ interface DbState {
     ride: number;
     payment: number;
     ticket: number;
+    wallet_tx?: number;
   };
   users: StoredUser[];
   drivers: StoredDriver[];
@@ -177,6 +194,7 @@ interface DbState {
   payments: StoredPayment[];
   tickets: StoredSupportTicket[];
   reset_codes: PasswordResetCode[];
+  wallet_txs?: StoredWalletTx[];
 }
 
 // ---------- Crypto & JWT Helpers ----------
@@ -1466,14 +1484,43 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         return json(400, { error: 'Completed rides cannot be cancelled.' });
       }
       const body = await readJsonBody(req);
+      const wasPaid = ride.payment_status === 'paid';
+      const paidAmt = ride.final_fare || ride.estimated_fare;
       ride.status = 'cancelled';
       ride.cancel_reason = String(body.reason || 'Cancelled by user');
       ride.final_fare = 0;
-      if (ride.payment_status === 'paid') {
+      if (wasPaid) {
         ride.payment_status = 'refunded';
         db.payments.forEach((p) => {
           if (p.ride_id === ride.id) p.status = 'refunded';
         });
+        db.wallet_txs = db.wallet_txs || [];
+        const alreadyRefunded = db.wallet_txs.some(
+          (tx) => tx.booking_id === ride.id && tx.category === 'refund'
+        );
+        if (!alreadyRefunded && paidAmt > 0) {
+          const owner = db.users.find((u) => u.id === ride.passenger_id);
+          if (owner) {
+            const nextPaise = Math.round(owner.wallet_balance * 100) + Math.round(paidAmt * 100);
+            owner.wallet_balance = nextPaise / 100;
+            db.next_ids.wallet_tx = db.next_ids.wallet_tx || 1;
+            db.wallet_txs.unshift({
+              id: db.next_ids.wallet_tx++,
+              user_id: owner.id,
+              booking_id: ride.id,
+              booking_code: ride.booking_code,
+              tx_type: 'refund',
+              category: 'refund',
+              balance_bucket: 'cash',
+              status: 'completed',
+              amount: paidAmt,
+              balance_after: owner.wallet_balance,
+              description: `Cancellation Refund (${ride.booking_code})`,
+              gateway_ref: `REF-${ride.booking_code}`,
+              created_at: new Date().toISOString(),
+            });
+          }
+        }
       } else {
         ride.payment_status = 'waived';
       }
@@ -1485,12 +1532,45 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       if (ride.status === 'cancelled') {
         return json(400, { error: 'Cancelled rides do not require payment.' });
       }
+      if (ride.payment_status === 'paid') {
+        return json(409, { error: 'Booking is already paid.' });
+      }
       const body = await readJsonBody(req);
       const payMethod = String(body.method || body.payment_method || 'upi');
       const timing = String(body.payment_timing || ride.payment_timing || 'post_ride');
-      const txRef = `TXN-RX-${Date.now().toString().slice(-6)}`;
       const now = new Date().toISOString();
       const amount = ride.final_fare || ride.estimated_fare;
+      const amtPaise = Math.round(amount * 100);
+      const txRef = `${payMethod === 'wallet' ? 'WAL' : 'TXN'}-RX-${Date.now().toString().slice(-6)}`;
+
+      if (payMethod === 'wallet') {
+        const balPaise = Math.round(currentUser.wallet_balance * 100);
+        if (balPaise < amtPaise) {
+          return json(400, {
+            error: `Insufficient wallet balance (INR ${(balPaise / 100).toFixed(2)}). Top-up required on authoritative C++ + Razorpay backend.`,
+          });
+        }
+        const nextPaise = balPaise - amtPaise;
+        currentUser.wallet_balance = nextPaise / 100;
+        db.wallet_txs = db.wallet_txs || [];
+        db.next_ids.wallet_tx = db.next_ids.wallet_tx || 1;
+        db.wallet_txs.unshift({
+          id: db.next_ids.wallet_tx++,
+          user_id: currentUser.id,
+          booking_id: ride.id,
+          booking_code: ride.booking_code,
+          tx_type: 'debit',
+          category: 'ride_payment',
+          balance_bucket: 'cash',
+          status: 'completed',
+          amount,
+          balance_after: currentUser.wallet_balance,
+          description: `Ride fare settled via Rider X Wallet (${ride.booking_code})`,
+          gateway_ref: txRef,
+          created_at: now,
+        });
+      }
+
       ride.payment_status = 'paid';
       ride.payment_method = payMethod;
       ride.transaction_ref = txRef;
@@ -1804,21 +1884,62 @@ export default async (req: Request, _context: Context): Promise<Response> => {
   }
 
   if (method === 'GET' && path === '/passenger/wallet') {
+    const typeFilter = url.searchParams.get('type') || 'all';
+    const statusFilter = url.searchParams.get('status') || 'all';
+    const allUserTx = (db.wallet_txs || []).filter((tx) => tx.user_id === currentUser.id);
+    const filtered = allUserTx.filter((tx) => {
+      if (statusFilter !== 'all' && tx.status !== statusFilter) return false;
+      if (typeFilter === 'credit') return ['credit', 'topup', 'refund'].includes(tx.tx_type);
+      if (typeFilter === 'debit') return tx.tx_type === 'debit';
+      if (typeFilter === 'recharge' || typeFilter === 'topup') return tx.category === 'recharge';
+      if (typeFilter === 'ride_payment') return tx.category === 'ride_payment';
+      if (typeFilter === 'refund') return tx.category === 'refund';
+      return true;
+    });
+    const added = allUserTx
+      .filter((t) => t.status === 'completed' && t.category === 'recharge')
+      .reduce((s, t) => s + t.amount, 0);
+    const spent = allUserTx
+      .filter((t) => t.status === 'completed' && t.category === 'ride_payment')
+      .reduce((s, t) => s + t.amount, 0);
+    const refunded = allUserTx
+      .filter((t) => t.status === 'completed' && t.category === 'refund')
+      .reduce((s, t) => s + t.amount, 0);
+
     return json(200, {
       balance: currentUser.wallet_balance,
+      balance_paise: Math.round(currentUser.wallet_balance * 100),
+      promo_balance: 0,
+      promo_balance_paise: 0,
+      promo_expires_at: '',
       currency: 'INR',
-      transactions: [],
+      summary: {
+        total_added: added,
+        total_added_paise: Math.round(added * 100),
+        total_spent: spent,
+        total_spent_paise: Math.round(spent * 100),
+        total_refunded: refunded,
+        total_refunded_paise: Math.round(refunded * 100),
+        pending_recharges_count: 0,
+      },
+      gateway: {
+        provider: 'razorpay',
+        mode: 'disabled',
+        configured: false,
+        checkout_key_id: '',
+        webhook_enabled: false,
+        presets_inr: [100, 500, 1000, 2000],
+      },
+      transactions: filtered,
+      recharges: [],
     });
   }
-  if (method === 'POST' && path === '/passenger/wallet/topup') {
-    const body = await readJsonBody(req);
-    const amt = Number(body.amount || 0);
-    if (!Number.isFinite(amt) || amt <= 0 || amt > 50000) {
-      return json(400, { error: 'Top-up amount must be between INR 1 and INR 50,000.' });
-    }
-    currentUser.wallet_balance = Math.round((currentUser.wallet_balance + amt) * 100) / 100;
-    await saveDb(db);
-    return json(200, { balance: currentUser.wallet_balance });
+  if (method === 'POST' && (path === '/passenger/wallet/topup' || path === '/passenger/wallet/recharges')) {
+    return json(503, {
+      error:
+        'Payment gateway credentials are not configured on the static Netlify Blobs demo API. Connect VITE_API_URL to the authoritative C++20 + PostgreSQL 18 backend with Razorpay keys to verify live or sandbox recharges.',
+      code: 'GATEWAY_NOT_CONFIGURED',
+    });
   }
 
   if (method === 'GET' && path === '/passenger/notifications') {

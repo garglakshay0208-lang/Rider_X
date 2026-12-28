@@ -162,15 +162,26 @@ export const RidesPage: React.FC = () => {
     if (!selected) return;
     try {
       const timing = isRideCompleted(selected.status) ? 'post_ride' : 'pre_ride';
-      const res = await api.post(`/rides/${selected.id}/pay`, {
-        method: payMethod,
-        payment_timing: timing,
-        upi_id: payMethod === 'upi' ? upiId : '',
-      });
+      const idemKey = `ride-pay-${selected.id}-${payMethod}-${selected.final_fare}`;
+      const res = await api.post(
+        `/rides/${selected.id}/pay`,
+        {
+          method: payMethod,
+          payment_timing: timing,
+          upi_id: payMethod === 'upi' ? upiId : '',
+        },
+        { headers: { 'Idempotency-Key': idemKey } }
+      );
       const updated: Ride = res.data.ride;
       setSelected(updated);
       setRides((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-      notify(`Payment successful (${res.data.transaction_ref})!`);
+      if (payMethod === 'wallet' && res.data.promo_applied_paise > 0) {
+        notify(
+          `Wallet payment settled (${res.data.transaction_ref})! Used ₹${(res.data.cash_applied_paise / 100).toFixed(2)} Cash + ₹${(res.data.promo_applied_paise / 100).toFixed(2)} Promo.`
+        );
+      } else {
+        notify(`Payment successful (${res.data.transaction_ref})!`);
+      }
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.error || 'Payment failed.');
     }
@@ -200,7 +211,8 @@ export const RidesPage: React.FC = () => {
       const updated: Ride = res.data.ride;
       setSelected(updated);
       setRides((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-      notify('Ride cancelled cleanly.');
+      const rp = res.data?.refund_policy;
+      notify(rp?.explanation ? `Ride cancelled. ${rp.explanation}` : 'Ride cancelled cleanly.');
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.error || 'Cancellation failed.');
     }

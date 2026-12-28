@@ -7,6 +7,7 @@
 #include "controllers/auth_ctrl.hpp"
 #include "controllers/booking_ctrl.hpp"
 #include "controllers/portal_ctrl.hpp"
+#include "controllers/wallet_ctrl.hpp"
 #include "controllers/ws_tracking_ctrl.hpp"
 #include "db/pool.hpp"
 #include "middleware/http_middleware.hpp"
@@ -33,6 +34,7 @@ int main() {
     riderx::controllers::register_auth_routes(app, ctx);
     riderx::controllers::register_admin_security_routes(app, ctx);
     riderx::controllers::register_booking_routes(app, ctx, hub);
+    riderx::controllers::register_wallet_routes(app, ctx);
     riderx::controllers::register_portal_routes(app, ctx, hub);
 
     riderx::logger::info("server_starting", nlohmann::json{

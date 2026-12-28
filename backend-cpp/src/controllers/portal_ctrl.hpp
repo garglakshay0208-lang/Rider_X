@@ -79,69 +79,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
         }
     });
 
-    CROW_ROUTE(app, "/api/passenger/wallet").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
-        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
-        try {
-            auto lease = ctx.pool->acquire();
-            pqxx::work tx(lease.get());
-            tx.exec("INSERT INTO wallets (user_id, balance) VALUES ($1, 0.00) ON CONFLICT (user_id) DO NOTHING", pqxx::params{claims->user_id});
-            auto w = tx.exec("SELECT id, balance, currency, updated_at FROM wallets WHERE user_id = $1", pqxx::params{claims->user_id});
-            int wid = w[0]["id"].as<int>();
-            auto txs = tx.exec(
-                "SELECT id, booking_id, tx_type, amount, balance_after, description, created_at "
-                "FROM wallet_transactions WHERE wallet_id = $1 ORDER BY created_at DESC LIMIT 50",
-                pqxx::params{wid}
-            );
-            nlohmann::json arr = nlohmann::json::array();
-            for (const auto& t : txs) {
-                arr.push_back({
-                    {"id", t["id"].as<int>()},
-                    {"booking_id", t["booking_id"].is_null() ? nlohmann::json(nullptr) : nlohmann::json(t["booking_id"].as<int>())},
-                    {"tx_type", t["tx_type"].as<std::string>()},
-                    {"amount", t["amount"].as<double>()},
-                    {"balance_after", t["balance_after"].as<double>()},
-                    {"description", t["description"].as<std::string>()},
-                    {"created_at", t["created_at"].as<std::string>()}
-                });
-            }
-            tx.commit();
-            return riderx::middleware::json_res(200, {
-                {"balance", w[0]["balance"].as<double>()},
-                {"currency", w[0]["currency"].as<std::string>()},
-                {"transactions", arr}
-            });
-        } catch (...) {
-            return riderx::middleware::json_res(500, {{"error", "Could not load wallet."}});
-        }
-    });
-
-    CROW_ROUTE(app, "/api/passenger/wallet/topup").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
-        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
-        try {
-            auto body = nlohmann::json::parse(req.body);
-            double amt = body.at("amount").get<double>();
-            if (amt <= 0 || amt > 50000) {
-                return riderx::middleware::json_res(400, {{"error", "Top-up amount must be between INR 1 and INR 50,000."}});
-            }
-            auto lease = ctx.pool->acquire();
-            pqxx::work tx(lease.get());
-            tx.exec("INSERT INTO wallets (user_id, balance) VALUES ($1, 0.00) ON CONFLICT (user_id) DO NOTHING", pqxx::params{claims->user_id});
-            auto w = tx.exec("SELECT id, balance FROM wallets WHERE user_id = $1 FOR UPDATE", pqxx::params{claims->user_id});
-            int wid = w[0]["id"].as<int>();
-            double next_bal = w[0]["balance"].as<double>() + amt;
-            tx.exec("UPDATE wallets SET balance = $2, updated_at = NOW() WHERE id = $1", pqxx::params{wid, next_bal});
-            tx.exec(
-                "INSERT INTO wallet_transactions (wallet_id, tx_type, amount, balance_after, description) VALUES ($1,'topup',$2,$3,'Demo Wallet Top-up')",
-                pqxx::params{wid, amt, next_bal}
-            );
-            tx.commit();
-            return riderx::middleware::json_res(200, {{"balance", next_bal}});
-        } catch (...) {
-            return riderx::middleware::json_res(400, {{"error", "Invalid top-up amount."}});
-        }
-    });
+    // Wallet routes are registered in wallet_ctrl.hpp (register_wallet_routes)
 
     CROW_ROUTE(app, "/api/passenger/notifications").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
