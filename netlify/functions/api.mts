@@ -400,7 +400,6 @@ const LOCATIONS: SavedLocation[] = [
 
 function buildInitialState(): DbState {
   const now = new Date().toISOString();
-  const adminHash = hashPassword('admin123');
   const driverHash = hashPassword('driver123');
 
   const fleetSeed: Array<{
@@ -429,20 +428,7 @@ function buildInitialState(): DbState {
     { name: 'Rajesh Mehta', email: 'rajesh@riderx.ai', phone: '9811001010', catId: 9, model: 'Force Urbania 8-Seater', num: 'DL-1V-MX-3044', color: 'Arctic White', lic: 'DL-092014009311', rating: 4.93, trips: 315, lat: 28.591, lng: 77.145 },
   ];
 
-  const users: StoredUser[] = [
-    {
-      id: 1,
-      full_name: 'Rider X Operations Admin',
-      email: 'admin@riderx.ai',
-      phone: '9999000001',
-      password_hash: adminHash,
-      role: 'admin',
-      avatar_color: '#10B981',
-      wallet_balance: 0,
-      is_active: true,
-      created_at: now,
-    },
-  ];
+  const users: StoredUser[] = [];
 
   const drivers: StoredDriver[] = [];
   const driver_docs: StoredDriverDoc[] = [];
@@ -1012,7 +998,16 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     const phoneRaw = String(body.phone || '').trim();
     const phoneNorm = normalizePhone(phoneRaw);
     const password = String(body.password || '');
-    const reqRole = String(body.role || 'passenger').toLowerCase();
+    const reqRole = String(body.role || 'passenger').trim().toLowerCase();
+    if (reqRole.includes('admin')) {
+      return json(403, {
+        error: 'Public registration cannot create administrator accounts. Use a Super Admin invitation.',
+        code: 'ADMIN_REGISTER_FORBIDDEN',
+      });
+    }
+    if (reqRole !== 'passenger' && reqRole !== 'driver') {
+      return json(400, { error: 'Public registration only supports passenger and driver roles.' });
+    }
     const role: UserRole = reqRole === 'driver' ? 'driver' : 'passenger';
 
     if (!fullName || !email || !phoneNorm || password.length < 4) {

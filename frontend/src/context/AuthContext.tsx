@@ -2,11 +2,24 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { api } from '../api';
 import { User } from '../types';
 
+export interface MfaChallengeResponse {
+  mfa_required: true;
+  mfa_setup_required: boolean;
+  mfa_challenge_token: string;
+  admin_role?: string;
+  email?: string;
+}
+
+export type LoginResult =
+  | { status: 'authenticated'; user: User }
+  | { status: 'mfa_required'; challenge: MfaChallengeResponse };
+
 interface AuthContextValue {
   user: User | null;
   token: string | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
+  loginWithChallenge: (email: string, password: string) => Promise<LoginResult>;
   register: (payload: Record<string, unknown>) => Promise<User>;
   setSession: (token: string, user: User, refreshToken?: string) => void;
   logout: () => Promise<void>;
@@ -55,12 +68,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(u);
   };
 
-  const login = async (identifier: string, password: string): Promise<User> => {
+  const loginWithChallenge = async (identifier: string, password: string): Promise<LoginResult> => {
     const cleanId = identifier.trim();
     const res = await api.post('/auth/login', { identifier: cleanId, email: cleanId, password });
+    if (res.data?.mfa_required) {
+      return {
+        status: 'mfa_required',
+        challenge: {
+          mfa_required: true,
+          mfa_setup_required: Boolean(res.data.mfa_setup_required),
+          mfa_challenge_token: String(res.data.mfa_challenge_token || ''),
+          admin_role: res.data.admin_role,
+          email: res.data.email,
+        },
+      };
+    }
     const { token: t, refresh_token: rt, user: u } = res.data;
     persistAuth(t, u, rt);
-    return u;
+    return { status: 'authenticated', user: u };
+  };
+
+  const login = async (identifier: string, password: string): Promise<User> => {
+    const res = await loginWithChallenge(identifier, password);
+    if (res.status === 'mfa_required') {
+      throw new Error('MFA verification required');
+    }
+    return res.user;
   };
 
   const register = async (payload: Record<string, unknown>): Promise<User> => {
@@ -81,7 +114,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await api.post('/auth/logout', { refresh_token: rt });
       }
     } catch {
-      // ignore network failure during local sign-out
+      // ignore network errors during sign-out
     }
     localStorage.removeItem('riderx_token');
     localStorage.removeItem('riderx_refresh_token');
@@ -91,7 +124,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, register, setSession, logout, refreshMe }}>
+    <AuthContext.Provider
+      value={{ user, token, loading, login, loginWithChallenge, register, setSession, logout, refreshMe }}
+    >
       {children}
     </AuthContext.Provider>
   );

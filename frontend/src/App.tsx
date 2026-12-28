@@ -12,6 +12,9 @@ const ServicesPage = lazy(() => import('./pages/ServicesPage').then((m) => ({ de
 const SafetyPage = lazy(() => import('./pages/SafetyPage').then((m) => ({ default: m.SafetyPage })));
 const ContactPage = lazy(() => import('./pages/ContactPage').then((m) => ({ default: m.ContactPage })));
 const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
+const AdminInviteAcceptPage = lazy(() =>
+  import('./pages/AdminInviteAcceptPage').then((m) => ({ default: m.AdminInviteAcceptPage }))
+);
 const BookRidePage = lazy(() => import('./pages/BookRidePage').then((m) => ({ default: m.BookRidePage })));
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const RidesPage = lazy(() => import('./pages/RidesPage').then((m) => ({ default: m.RidesPage })));
@@ -49,6 +52,7 @@ export const App: React.FC = () => {
                 <Route path="/safety" element={<SafetyPage />} />
                 <Route path="/contact" element={<ContactPage />} />
                 <Route path="/auth" element={<AuthPage />} />
+                <Route path="/admin-invite" element={<AdminInviteAcceptPage />} />
 
                 <Route
                   path="/book"

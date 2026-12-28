@@ -13,13 +13,13 @@ namespace riderx::repositories {
 
 inline void seed_demo_operations_if_empty(riderx::db::ConnectionPool& pool, const riderx::config::AppConfig& cfg) {
     if (!cfg.seed_demo_fleet) return;
-    if (cfg.demo_admin_password.empty() || cfg.demo_driver_password.empty()) return;
+    if (cfg.demo_driver_password.empty()) return;
 
     try {
         auto lease = pool.acquire();
         pqxx::work tx(lease.get());
 
-        auto cnt = tx.exec("SELECT COUNT(*) AS c FROM users WHERE role IN ('admin', 'driver')");
+        auto cnt = tx.exec("SELECT COUNT(*) AS c FROM users WHERE role = 'driver'");
         if (cnt[0]["c"].as<int>() > 0) {
             tx.commit();
             return;
@@ -51,19 +51,8 @@ inline void seed_demo_operations_if_empty(riderx::db::ConnectionPool& pool, cons
             );
         }
 
-        // Seed 1 Ops Admin (Argon2id hashed at runtime)
-        std::string admin_hash = riderx::security::hash_password(cfg.demo_admin_password);
-        auto adm = tx.exec(
-            "INSERT INTO users (full_name, email, phone, password_hash, role, avatar_color) "
-            "VALUES ('Rider X Operations Admin', 'admin@riderx.ai', '9999000001', $1, 'admin', '#10B981') "
-            "ON CONFLICT (email) DO NOTHING RETURNING id",
-            pqxx::params{admin_hash}
-        );
-        if (!adm.empty()) {
-            tx.exec("INSERT INTO wallets (user_id, balance) VALUES ($1, 0.00) ON CONFLICT (user_id) DO NOTHING", pqxx::params{adm[0]["id"].as<int>()});
-        }
-
-        // Seed 10 synthetic NCR fleet drivers (zero customer accounts created!)
+        // Never auto-create a default admin account with a public password; use one-time RIDERX_ADMIN_BOOTSTRAP_SECRET provisioning.
+        // Seed 10 synthetic NCR fleet drivers (zero customer/admin credentials!)
         std::string drv_hash = riderx::security::hash_password(cfg.demo_driver_password);
         struct DrvSeed {
             const char* name; const char* email; const char* phone; const char* slug;

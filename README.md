@@ -100,4 +100,4 @@ Hunt_ride/
 - **Frontend Tests & Build (`Vitest` + `Vite`)**: `npm --prefix frontend test && npm --prefix frontend run build`
 - **Live E2E Integration (`C++ <-> PostgreSQL <-> FastAPI`)**: `python tests/integration_e2e.py`
 
-See [docs/API.md](./docs/API.md) for full endpoint documentation and [PROJECT_AUDIT.md](./PROJECT_AUDIT.md) for architecture & security findings.
+See [docs/API.md](./docs/API.md) for full endpoint documentation, [ADMIN_SECURITY.md](./ADMIN_SECURITY.md) for admin RBAC, invitation, TOTP MFA & bootstrap security, and [PROJECT_AUDIT.md](./PROJECT_AUDIT.md) for architecture & security findings.

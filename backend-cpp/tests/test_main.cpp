@@ -5,6 +5,7 @@
 
 #include "../src/security/crypto.hpp"
 #include "../src/security/rate_limiter.hpp"
+#include "../src/security/totp.hpp"
 #include "../src/services/fare_calculator.hpp"
 #include "../src/validators/validators.hpp"
 
@@ -89,6 +90,35 @@ void test_authoritative_fare_breakdown() {
     std::cout << "[PASS] test_authoritative_fare_breakdown\n";
 }
 
+void test_totp_and_aes_gcm_mfa() {
+    // RFC 6238 Test Vector: ASCII "12345678901234567890" -> Base32 "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    const std::string rfc_secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    // At Unix timestamp 59 (step 1), HMAC-SHA1 TOTP modulo 10^6 is 287082
+    assert(riderx::security::compute_totp_at_step(rfc_secret, 1) == "287082");
+    auto step_match = riderx::security::verify_totp_code(rfc_secret, "287082", 0, 59, 0);
+    assert(step_match.has_value() && *step_match == 1);
+    // Replay protection rejects same time step once already consumed
+    assert(!riderx::security::verify_totp_code(rfc_secret, "287082", 1, 59, 0).has_value());
+
+    std::string secret = riderx::security::generate_totp_secret(20);
+    std::string key = "test_mfa_wrapping_key_32_bytes_secret!";
+    std::string enc = riderx::security::encrypt_mfa_secret(key, secret);
+    auto dec = riderx::security::decrypt_mfa_secret(key, enc);
+    assert(dec.has_value() && *dec == secret);
+
+    // Tampered ciphertext must fail authentication tag
+    std::string tampered = enc;
+    tampered.back() = (tampered.back() == 'a') ? 'b' : 'a';
+    assert(!riderx::security::decrypt_mfa_secret(key, tampered).has_value());
+
+    // MFA challenge JWT cannot verify as full access token
+    std::string ch = riderx::security::create_jwt(key, 7, "sa@riderx.ai", "admin", "Super", 300, "SUPER_ADMIN", false, 1, "mfa_challenge");
+    assert(!riderx::security::verify_jwt(key, ch).has_value());
+    auto ch_claims = riderx::security::verify_mfa_challenge_jwt(key, ch);
+    assert(ch_claims.has_value() && ch_claims->admin_role == "SUPER_ADMIN");
+    std::cout << "[PASS] test_totp_and_aes_gcm_mfa\n";
+}
+
 } // namespace
 
 int main() {
@@ -98,6 +128,7 @@ int main() {
     test_rate_limiter();
     test_validators();
     test_authoritative_fare_breakdown();
-    std::cout << "ALL 6 C++ UNIT TEST SUITES PASSED\n";
+    test_totp_and_aes_gcm_mfa();
+    std::cout << "ALL 7 C++ UNIT TEST SUITES PASSED\n";
     return 0;
 }

@@ -3,6 +3,7 @@
 #include <iostream>
 
 #include "config/env.hpp"
+#include "controllers/admin_security_ctrl.hpp"
 #include "controllers/auth_ctrl.hpp"
 #include "controllers/booking_ctrl.hpp"
 #include "controllers/portal_ctrl.hpp"
@@ -30,6 +31,7 @@ int main() {
 
     riderx::controllers::register_ws_tracking_routes(app, ctx, hub);
     riderx::controllers::register_auth_routes(app, ctx);
+    riderx::controllers::register_admin_security_routes(app, ctx);
     riderx::controllers::register_booking_routes(app, ctx, hub);
     riderx::controllers::register_portal_routes(app, ctx, hub);
 

@@ -20,7 +20,7 @@ struct AppConfig {
     std::string ai_service_url;
     std::string allowed_origins;
     std::string payment_webhook_secret;
-    std::string demo_admin_password;
+    std::string admin_bootstrap_secret;
     std::string demo_driver_password;
     bool seed_demo_fleet;
     bool expose_dev_reset_code;
@@ -39,7 +39,7 @@ struct AppConfig {
         cfg.ai_service_url = get_env("RIDERX_AI_URL", "http://127.0.0.1:8011");
         cfg.allowed_origins = get_env("RIDERX_ALLOWED_ORIGINS", "http://127.0.0.1:5175,http://localhost:5175,https://riderx-smart-mobility.netlify.app");
         cfg.payment_webhook_secret = get_env("RIDERX_PAYMENT_WEBHOOK_SECRET", "");
-        cfg.demo_admin_password = get_env("RIDERX_DEMO_ADMIN_PASS", is_prod ? "" : "admin123");
+        cfg.admin_bootstrap_secret = get_env("RIDERX_ADMIN_BOOTSTRAP_SECRET", "");
         cfg.demo_driver_password = get_env("RIDERX_DEMO_DRIVER_PASS", is_prod ? "" : "driver123");
         cfg.seed_demo_fleet = get_env("RIDERX_SEED_DEMO_FLEET", is_prod ? "false" : "true") == "true";
         cfg.expose_dev_reset_code = get_env("RIDERX_EXPOSE_DEV_CODES", is_prod ? "false" : "true") == "true";

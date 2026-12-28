@@ -10,6 +10,7 @@ import {
 import { api, formatDateTime, formatINR } from '../api';
 import { Ride } from '../types';
 import { AdminOpsPanels } from '../components/AdminOpsPanels';
+import { AdminSecurityPanel } from '../components/AdminSecurityPanel';
 
 interface AdminOverview {
   kpis: {
@@ -62,7 +63,9 @@ interface AdminOverview {
 
 export const AdminDashboardPage: React.FC = () => {
   const [data, setData] = useState<AdminOverview | null>(null);
-  const [tab, setTab] = useState<'drivers' | 'users' | 'bookings' | 'payments' | 'vehicles' | 'complaints'>('drivers');
+  const [tab, setTab] = useState<'drivers' | 'users' | 'bookings' | 'payments' | 'vehicles' | 'complaints' | 'analytics' | 'security'>('drivers');
+  const [userSearch, setUserSearch] = useState('');
+  const [bookingFilter, setBookingFilter] = useState<'all' | 'active' | 'completed' | 'cancelled'>('all');
   const [loading, setLoading] = useState(true);
 
   const load = () => {
@@ -108,7 +111,7 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
 
         <div className="inline-flex flex-wrap rounded-xl bg-slate-900 p-1 border border-slate-800">
-          {(['drivers', 'users', 'bookings', 'payments', 'vehicles', 'complaints'] as const).map((t) => (
+          {(['drivers', 'users', 'bookings', 'payments', 'vehicles', 'complaints', 'analytics', 'security'] as const).map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
@@ -248,8 +251,17 @@ export const AdminDashboardPage: React.FC = () => {
         )}
 
         {tab === 'users' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <div className="space-y-3">
+            <div className="px-4 pt-4">
+              <input
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search passengers or users by name, email, or phone..."
+                className="w-full sm:max-w-sm rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+              />
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
               <thead className="bg-slate-900/90 text-slate-400 uppercase border-b border-slate-800">
                 <tr>
                   <th className="px-4 py-3.5">Name</th>
@@ -262,7 +274,17 @@ export const AdminDashboardPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {data.users.map((u) => (
+                {data.users
+                  .filter((u) => {
+                    const q = userSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      u.full_name.toLowerCase().includes(q) ||
+                      u.email.toLowerCase().includes(q) ||
+                      u.phone.includes(q)
+                    );
+                  })
+                  .map((u) => (
                   <tr key={u.id} className="hover:bg-slate-900/40">
                     <td className="px-4 py-3.5 font-bold text-white">{u.full_name}</td>
                     <td className="px-4 py-3.5 text-slate-300">{u.email}</td>
@@ -292,12 +314,30 @@ export const AdminDashboardPage: React.FC = () => {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         )}
 
         {tab === 'bookings' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <div className="space-y-3">
+            <div className="px-4 pt-4 flex flex-wrap gap-2">
+              {(['all', 'active', 'completed', 'cancelled'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setBookingFilter(f)}
+                  className={`rounded-lg px-3 py-1 text-xs font-semibold capitalize ${
+                    bookingFilter === f
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'border border-slate-700 bg-slate-900 text-slate-300'
+                  }`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
               <thead className="bg-slate-900/90 text-slate-400 uppercase border-b border-slate-800">
                 <tr>
                   <th className="px-4 py-3.5">Code</th>
@@ -309,7 +349,17 @@ export const AdminDashboardPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {data.rides.map((r) => (
+                {data.rides
+                  .filter((r) => {
+                    const s = r.status.toUpperCase();
+                    if (bookingFilter === 'active') {
+                      return ['REQUESTED', 'DRIVER_ASSIGNED', 'ACCEPTED', 'OTP_VERIFIED', 'RIDE_STARTED', 'UPCOMING', 'IN_PROGRESS', 'ARRIVING'].includes(s);
+                    }
+                    if (bookingFilter === 'completed') return s === 'RIDE_COMPLETED' || s === 'PAYMENT_COMPLETED' || s === 'COMPLETED';
+                    if (bookingFilter === 'cancelled') return s === 'CANCELLED' || s === 'REJECTED' || s === 'EXPIRED';
+                    return true;
+                  })
+                  .map((r) => (
                   <tr key={r.id} className="hover:bg-slate-900/40">
                     <td className="px-4 py-3.5 font-mono font-bold text-cyan-300">{r.booking_code}</td>
                     <td className="px-4 py-3.5 text-white font-semibold">{r.passenger_name}</td>
@@ -325,6 +375,7 @@ export const AdminDashboardPage: React.FC = () => {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         )}
 
@@ -364,6 +415,60 @@ export const AdminDashboardPage: React.FC = () => {
         {(tab === 'vehicles' || tab === 'complaints') && (
           <AdminOpsPanels activeTab={tab} />
         )}
+
+        {tab === 'analytics' && (
+          <div className="p-6 space-y-5">
+            <div className="text-sm font-bold text-white">Platform Operational Analytics</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                <div className="text-slate-400">Trip Completion Rate</div>
+                <div className="text-2xl font-extrabold text-emerald-400 mt-1">
+                  {data.kpis.total_rides > 0
+                    ? `${Math.round((data.kpis.completed_rides / data.kpis.total_rides) * 100)}%`
+                    : '0%'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                <div className="text-slate-400">Cancelled / Terminal Share</div>
+                <div className="text-2xl font-extrabold text-rose-400 mt-1">
+                  {data.kpis.total_rides > 0
+                    ? `${Math.round(
+                        (data.rides.filter((r) => ['CANCELLED', 'REJECTED', 'EXPIRED'].includes(r.status.toUpperCase())).length /
+                          data.kpis.total_rides) *
+                          100
+                      )}%`
+                    : '0%'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                <div className="text-slate-400">Verified Driver Ratio</div>
+                <div className="text-2xl font-extrabold text-cyan-300 mt-1">
+                  {data.kpis.total_drivers > 0
+                    ? `${Math.round((data.kpis.verified_drivers / data.kpis.total_drivers) * 100)}%`
+                    : '0%'}
+                </div>
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 space-y-2 text-xs">
+              <div className="font-bold text-slate-200">Popular Vehicle Categories (by recent bookings)</div>
+              {Object.entries(
+                data.rides.reduce<Record<string, number>>((acc, r) => {
+                  const key = r.vehicle_name || 'Standard';
+                  acc[key] = (acc[key] || 0) + 1;
+                  return acc;
+                }, {})
+              ).map(([cat, count]) => (
+                <div key={cat} className="flex items-center justify-between text-slate-300">
+                  <span>{cat}</span>
+                  <span className="font-mono font-bold text-amber-300">{count} trips</span>
+                </div>
+              ))}
+              {data.rides.length === 0 && <div className="text-slate-500">No bookings recorded yet.</div>}
+            </div>
+          </div>
+        )}
+
+        {tab === 'security' && <AdminSecurityPanel />}
       </div>
     </div>
   );

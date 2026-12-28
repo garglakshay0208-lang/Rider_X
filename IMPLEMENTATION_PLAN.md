@@ -1,4 +1,4 @@
-# Rider X 2.0 — Implementation Plan
+ # Rider X 2.0 — Implementation Plan
 
 This plan addresses every finding in [PROJECT_AUDIT.md](./PROJECT_AUDIT.md) in clean, verifiable phases without breaking working functionality.
 

@@ -261,6 +261,11 @@ struct TokenClaims {
     std::string email;
     std::string role;
     std::string name;
+    std::string admin_role;
+    std::string purpose = "access";
+    bool mfa_verified = false;
+    int token_version = 1;
+    int64_t iat = 0;
 };
 
 inline std::string hmac_sha256_raw(const std::string& key, const std::string& msg) {
@@ -277,7 +282,11 @@ inline std::string create_jwt(
     const std::string& email,
     const std::string& role,
     const std::string& name,
-    int64_t ttl_seconds = 7200
+    int64_t ttl_seconds = 7200,
+    const std::string& admin_role = "",
+    bool mfa_verified = false,
+    int token_version = 1,
+    const std::string& purpose = "access"
 ) {
     nlohmann::json header = {{"alg", "HS256"}, {"typ", "JWT"}};
     auto now = std::chrono::duration_cast<std::chrono::seconds>(
@@ -287,6 +296,10 @@ inline std::string create_jwt(
         {"email", email},
         {"role", role},
         {"name", name},
+        {"admin_role", admin_role},
+        {"mfa_verified", mfa_verified},
+        {"token_version", token_version},
+        {"purpose", purpose},
         {"jti", random_hex(8)},
         {"iat", now},
         {"exp", now + ttl_seconds}
@@ -296,7 +309,11 @@ inline std::string create_jwt(
     return signing_input + "." + sig;
 }
 
-inline std::optional<TokenClaims> verify_jwt(const std::string& secret, const std::string& token) {
+inline std::optional<TokenClaims> verify_jwt_with_purpose(
+    const std::string& secret,
+    const std::string& token,
+    const std::string& expected_purpose
+) {
     auto p1 = token.find('.');
     if (p1 == std::string::npos) return std::nullopt;
     auto p2 = token.find('.', p1 + 1);
@@ -313,15 +330,31 @@ inline std::optional<TokenClaims> verify_jwt(const std::string& secret, const st
                        std::chrono::system_clock::now().time_since_epoch()).count();
         if (payload.value("exp", int64_t{0}) < now) return std::nullopt;
 
+        std::string purpose = payload.value("purpose", "access");
+        if (purpose != expected_purpose) return std::nullopt;
+
         TokenClaims c;
         c.user_id = payload.at("sub").get<int>();
         c.email = payload.at("email").get<std::string>();
         c.role = payload.at("role").get<std::string>();
         c.name = payload.value("name", "");
+        c.admin_role = payload.value("admin_role", "");
+        c.purpose = purpose;
+        c.mfa_verified = payload.value("mfa_verified", false);
+        c.token_version = payload.value("token_version", 1);
+        c.iat = payload.value("iat", int64_t{0});
         return c;
     } catch (...) {
         return std::nullopt;
     }
+}
+
+inline std::optional<TokenClaims> verify_jwt(const std::string& secret, const std::string& token) {
+    return verify_jwt_with_purpose(secret, token, "access");
+}
+
+inline std::optional<TokenClaims> verify_mfa_challenge_jwt(const std::string& secret, const std::string& token) {
+    return verify_jwt_with_purpose(secret, token, "mfa_challenge");
 }
 
 } // namespace riderx::security

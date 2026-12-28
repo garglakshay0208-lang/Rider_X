@@ -5,6 +5,7 @@
 #include <pqxx/pqxx>
 #include <string>
 
+#include "../middleware/admin_auth.hpp"
 #include "../middleware/http_middleware.hpp"
 #include "../security/crypto.hpp"
 #include "../utils/logger.hpp"
@@ -53,6 +54,30 @@ inline nlohmann::json fetch_user_profile_json(pqxx::work& tx, int uid) {
                 {"total_earnings", drv[0]["total_earnings"].as<double>()}
             };
         }
+    } else if (role == "admin") {
+        auto adm = tx.exec(
+            "SELECT aa.admin_role, aa.is_suspended, aa.mfa_enforced, "
+            "COALESCE(am.is_verified, FALSE) AS mfa_enrolled "
+            "FROM admin_accounts aa LEFT JOIN admin_mfa am ON am.user_id = aa.user_id "
+            "WHERE aa.user_id = $1",
+            pqxx::params{uid}
+        );
+        if (!adm.empty()) {
+            std::string admin_role = adm[0]["admin_role"].as<std::string>();
+            auto perms = tx.exec(
+                "SELECT permission_key FROM admin_role_permissions WHERE admin_role = $1 ORDER BY permission_key ASC",
+                pqxx::params{admin_role}
+            );
+            nlohmann::json plist = nlohmann::json::array();
+            for (const auto& p : perms) plist.push_back(p["permission_key"].as<std::string>());
+            obj["admin"] = {
+                {"admin_role", admin_role},
+                {"is_suspended", adm[0]["is_suspended"].as<bool>()},
+                {"mfa_enforced", adm[0]["mfa_enforced"].as<bool>()},
+                {"mfa_enrolled", adm[0]["mfa_enrolled"].as<bool>()},
+                {"permissions", plist}
+            };
+        }
     }
     return obj;
 }
@@ -82,8 +107,28 @@ void register_auth_routes(App& app, riderx::middleware::AppContext& ctx) {
             std::string email = riderx::validators::to_lower(riderx::validators::trim(body.value("email", "")));
             std::string phone = riderx::validators::normalize_phone_10(body.value("phone", ""));
             std::string password = body.value("password", "");
-            std::string role = riderx::validators::to_lower(riderx::validators::trim(body.value("role", "passenger")));
-            if (role != "passenger" && role != "driver") role = "passenger";
+            std::string raw_role = riderx::validators::to_lower(riderx::validators::trim(body.value("role", "passenger")));
+            if (raw_role.find("admin") != std::string::npos) {
+                riderx::logger::security("public_admin_register_blocked", {{"ip", ip}, {"email", email}, {"requested_role", raw_role}});
+                try {
+                    auto lease = ctx.pool->acquire();
+                    pqxx::work tx(lease.get());
+                    riderx::middleware::record_admin_audit(
+                        tx, std::nullopt, email, "PUBLIC",
+                        "PUBLIC_ADMIN_REGISTER_BLOCKED", "user", email,
+                        {{"requested_role", raw_role}}, ip
+                    );
+                    tx.commit();
+                } catch (...) {}
+                return riderx::middleware::json_res(403, {
+                    {"error", "Administrator accounts cannot be created via public registration. An invitation from a Super Admin is required."},
+                    {"code", "ADMIN_REGISTER_FORBIDDEN"}
+                });
+            }
+            if (raw_role != "passenger" && raw_role != "driver") {
+                return riderx::middleware::json_res(400, {{"error", "Public registration only supports passenger and driver roles."}});
+            }
+            std::string role = raw_role;
 
             if (full_name.size() < 2 || full_name.size() > 120) {
                 return riderx::middleware::json_res(400, {{"error", "Full name must be between 2 and 120 characters."}});
@@ -245,6 +290,39 @@ void register_auth_routes(App& app, riderx::middleware::AppContext& ctx) {
                         pqxx::params{uid, riderx::security::hash_password(password)});
             }
 
+            if (role == "admin") {
+                auto adm = tx.exec(
+                    "SELECT aa.admin_role, aa.is_suspended, aa.token_version, COALESCE(am.is_verified, FALSE) AS mfa_enrolled "
+                    "FROM admin_accounts aa LEFT JOIN admin_mfa am ON am.user_id = aa.user_id "
+                    "WHERE aa.user_id = $1",
+                    pqxx::params{uid}
+                );
+                if (adm.empty()) {
+                    tx.commit();
+                    return riderx::middleware::json_res(403, {{"error", "Admin account provisioning incomplete."}, {"code", "ADMIN_NOT_PROVISIONED"}});
+                }
+                if (adm[0]["is_suspended"].as<bool>()) {
+                    riderx::middleware::record_admin_audit(tx, uid, em, adm[0]["admin_role"].as<std::string>(), "ADMIN_SUSPENDED_LOGIN_BLOCKED", "user", std::to_string(uid), nlohmann::json::object(), ip);
+                    tx.commit();
+                    return riderx::middleware::json_res(403, {{"error", "Administrator account is suspended."}, {"code", "ADMIN_SUSPENDED"}});
+                }
+                std::string a_role = adm[0]["admin_role"].as<std::string>();
+                bool mfa_enrolled = adm[0]["mfa_enrolled"].as<bool>();
+                int tok_ver = adm[0]["token_version"].as<int>();
+                tx.commit();
+
+                std::string challenge_tok = riderx::security::create_jwt(
+                    ctx.config.jwt_secret, uid, em, "admin", name, 300, a_role, false, tok_ver, "mfa_challenge"
+                );
+                return riderx::middleware::json_res(200, {
+                    {"mfa_required", true},
+                    {"mfa_setup_required", !mfa_enrolled},
+                    {"mfa_challenge_token", challenge_tok},
+                    {"admin_role", a_role},
+                    {"email", em}
+                });
+            }
+
             nlohmann::json user_obj = fetch_user_profile_json(tx, uid);
             std::string refresh_token = issue_refresh_token(tx, uid);
             tx.commit();
@@ -284,6 +362,32 @@ void register_auth_routes(App& app, riderx::middleware::AppContext& ctx) {
 
             int rt_id = r[0]["id"].as<int>();
             int uid = r[0]["user_id"].as<int>();
+            std::string role = r[0]["role"].as<std::string>();
+            std::string admin_role;
+            bool mfa_ok = false;
+            int tok_ver = 1;
+            if (role == "admin") {
+                auto adm = tx.exec(
+                    "SELECT aa.admin_role, aa.is_suspended, aa.token_version, COALESCE(am.is_verified, FALSE) AS mfa_enrolled, "
+                    "COALESCE(EXTRACT(EPOCH FROM aa.last_mfa_at)::bigint, 0) AS last_mfa_epoch "
+                    "FROM admin_accounts aa LEFT JOIN admin_mfa am ON am.user_id = aa.user_id WHERE aa.user_id = $1",
+                    pqxx::params{uid}
+                );
+                if (adm.empty() || adm[0]["is_suspended"].as<bool>() || !adm[0]["mfa_enrolled"].as<bool>()) {
+                    tx.exec("UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1", pqxx::params{rt_id});
+                    tx.commit();
+                    return riderx::middleware::json_res(401, {{"error", "Admin session invalid or suspended. Sign in with MFA."}});
+                }
+                int64_t now = riderx::security::current_unix_seconds();
+                if (now - adm[0]["last_mfa_epoch"].as<int64_t>() > 43200) {
+                    tx.exec("UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1", pqxx::params{rt_id});
+                    tx.commit();
+                    return riderx::middleware::json_res(401, {{"error", "Admin MFA session expired. Sign in again."}});
+                }
+                admin_role = adm[0]["admin_role"].as<std::string>();
+                mfa_ok = true;
+                tok_ver = adm[0]["token_version"].as<int>();
+            }
             tx.exec("UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1", pqxx::params{rt_id});
             std::string next_rt = issue_refresh_token(tx, uid);
             nlohmann::json user_obj = fetch_user_profile_json(tx, uid);
@@ -292,8 +396,10 @@ void register_auth_routes(App& app, riderx::middleware::AppContext& ctx) {
             std::string next_jwt = riderx::security::create_jwt(
                 ctx.config.jwt_secret, uid,
                 r[0]["email"].as<std::string>(),
-                r[0]["role"].as<std::string>(),
-                r[0]["full_name"].as<std::string>()
+                role,
+                r[0]["full_name"].as<std::string>(),
+                role == "admin" ? 1800 : 7200,
+                admin_role, mfa_ok, tok_ver, "access"
             );
             return riderx::middleware::json_res(200, {
                 {"token", next_jwt},

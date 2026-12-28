@@ -27,7 +27,7 @@ inline bool user_can_access_booking(
     int passenger_user_id,
     const std::optional<int>& driver_id
 ) {
-    if (claims.role == "admin") return true;
+    if (claims.role == "admin") return claims.mfa_verified;
     if (claims.user_id == passenger_user_id) return true;
     if (claims.role == "driver" && driver_id.has_value()) {
         auto d = tx.exec("SELECT id FROM drivers WHERE user_id = $1 AND id = $2",

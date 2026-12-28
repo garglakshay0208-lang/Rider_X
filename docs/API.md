@@ -58,6 +58,11 @@ Terminal Alternatives: `CANCELLED`, `REJECTED`, `EXPIRED`
 - **Passenger**: `GET/PUT /api/passenger/profile`, `GET /api/passenger/wallet`, `POST /api/passenger/wallet/topup`, `GET /api/passenger/notifications`, `POST /api/passenger/notifications/read`, `GET/POST /api/passenger/complaints`, `GET /api/analytics/expenses`
 - **Driver**: `GET /api/driver/overview`, `POST /api/driver/availability`, `POST /api/driver/location`, `POST /api/driver/kyc`, `POST /api/driver/rides/:id/accept`, `POST /api/driver/rides/:id/decline`
 - **Admin**: `GET /api/admin/overview`, `POST /api/admin/drivers/:id/verify`, `POST /api/admin/users/:id/toggle`, `PUT /api/admin/vehicles/:id`, `GET /api/admin/complaints`, `POST /api/admin/complaints/:id/resolve`
+- **Admin Security, Invitations & TOTP MFA** (`SUPER_ADMIN` / granular RBAC + recent MFA required on mutations; see [ADMIN_SECURITY.md](../ADMIN_SECURITY.md)):
+  - `POST /api/admin/bootstrap` (one-time Super Admin provisioning via `RIDERX_ADMIN_BOOTSTRAP_SECRET`)
+  - `POST /api/admin/mfa/enroll`, `POST /api/admin/mfa/verify-enrollment`, `POST /api/admin/mfa/verify`, `POST /api/admin/mfa/reauth`
+  - `POST /api/admin/invitations`, `GET /api/admin/invitations`, `POST /api/admin/invitations/:id/revoke`, `GET /api/admin/invitations/validate`, `POST /api/admin/invitations/accept`
+  - `GET /api/admin/security/overview`, `PUT /api/admin/admins/:id/role`, `POST /api/admin/admins/:id/suspend`, `POST /api/admin/admins/:id/revoke-sessions`
 
 ---
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, KeyRound, Lock, Mail, Phone, User as UserIcon } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { MfaChallengeResponse, useAuth } from '../context/AuthContext';
 import { PublicNavbar } from '../components/PublicNavbar';
 import { api } from '../api';
 import { VehicleCategory } from '../types';
@@ -25,10 +25,15 @@ function getPasswordStrength(pw: string): {
 }
 
 export const AuthPage: React.FC = () => {
-  const { login, register, setSession } = useAuth();
+  const { loginWithChallenge, register, setSession } = useAuth();
   const navigate = useNavigate();
 
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'mfa'>('login');
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeResponse | null>(null);
+  const [mfaSecretBase32, setMfaSecretBase32] = useState('');
+  const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[]>([]);
+  const [mfaCode, setMfaCode] = useState('');
+  const [useRecovery, setUseRecovery] = useState(false);
   const [role, setRole] = useState<'passenger' | 'driver'>('passenger');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -86,8 +91,20 @@ export const AuthPage: React.FC = () => {
     setSubmitting(true);
     try {
       if (mode === 'login') {
-        const u = await login(email.trim(), password);
-        routeAfterAuth(u.role);
+        const result = await loginWithChallenge(email.trim(), password);
+        if (result.status === 'mfa_required') {
+          setMfaChallenge(result.challenge);
+          setMode('mfa');
+          if (result.challenge.mfa_setup_required) {
+            const enroll = await api.post('/admin/mfa/enroll', {
+              mfa_challenge_token: result.challenge.mfa_challenge_token,
+            });
+            setMfaSecretBase32(enroll.data.secret_base32 || '');
+            setMfaRecoveryCodes(enroll.data.recovery_codes || []);
+          }
+          return;
+        }
+        routeAfterAuth(result.user.role);
       } else if (mode === 'register') {
         const payload: Record<string, unknown> = {
           full_name: fullName.trim(),
@@ -150,6 +167,28 @@ export const AuthPage: React.FC = () => {
     }
   };
 
+  const handleMfaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaChallenge) return;
+    setError('');
+    setSubmitting(true);
+    try {
+      const endpoint = mfaChallenge.mfa_setup_required
+        ? '/admin/mfa/verify-enrollment'
+        : '/admin/mfa/verify';
+      const payload = useRecovery
+        ? { mfa_challenge_token: mfaChallenge.mfa_challenge_token, recovery_code: mfaCode.trim() }
+        : { mfa_challenge_token: mfaChallenge.mfa_challenge_token, code: mfaCode.trim() };
+      const res = await api.post(endpoint, payload);
+      setSession(res.data.token, res.data.user, res.data.refresh_token);
+      routeAfterAuth(res.data.user.role);
+    } catch (err: any) {
+      setError(err?.response?.data?.error || 'MFA verification failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const fillOpsDemo = async (demoEmail: string, demoPwd: string) => {
     setMode('login');
     setEmail(demoEmail);
@@ -158,8 +197,10 @@ export const AuthPage: React.FC = () => {
     setErrorCode('');
     setSubmitting(true);
     try {
-      const u = await login(demoEmail, demoPwd);
-      routeAfterAuth(u.role);
+      const result = await loginWithChallenge(demoEmail, demoPwd);
+      if (result.status === 'authenticated') {
+        routeAfterAuth(result.user.role);
+      }
     } catch (err: any) {
       setError(err?.response?.data?.error || 'Login failed.');
     } finally {
@@ -297,7 +338,83 @@ export const AuthPage: React.FC = () => {
               </div>
             )}
 
-            {mode === 'forgot' ? (
+            {mode === 'mfa' && mfaChallenge ? (
+              <form onSubmit={handleMfaSubmit} className="space-y-4">
+                <div className="text-sm font-bold flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-amber-400" />
+                  {mfaChallenge.mfa_setup_required
+                    ? 'Mandatory Administrator TOTP Enrollment'
+                    : `Administrator MFA Verification (${mfaChallenge.admin_role || 'ADMIN'})`}
+                </div>
+                {mfaChallenge.mfa_setup_required && mfaSecretBase32 && (
+                  <div className="rounded-md border border-amber-500/35 bg-amber-500/10 p-3 text-xs space-y-2">
+                    <div>Add this Base32 key to your authenticator app:</div>
+                    <div className="rounded bg-slate-950 p-2 font-mono text-amber-300 break-all select-all">
+                      {mfaSecretBase32}
+                    </div>
+                    {mfaRecoveryCodes.length > 0 && (
+                      <div className="grid grid-cols-2 gap-1 pt-1 font-mono text-[11px]">
+                        {mfaRecoveryCodes.map((rc) => (
+                          <div key={rc} className="rounded bg-slate-950 px-2 py-1 text-center select-all">
+                            {rc}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium opacity-70 mb-1">
+                    {useRecovery ? 'Single-Use Recovery Code' : '6-Digit Authenticator Code'}
+                  </label>
+                  <input
+                    required
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value)}
+                    placeholder={useRecovery ? 'XXXXX-XXXXX' : '123456'}
+                    className="w-full rounded-md border bg-slate-950/70 px-4 py-2.5 text-center font-mono text-base text-white tracking-widest focus:outline-none"
+                    style={{ borderColor: 'var(--rx-border-subtle)' }}
+                  />
+                </div>
+
+                {!mfaChallenge.mfa_setup_required && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUseRecovery((v) => !v);
+                      setMfaCode('');
+                    }}
+                    className="text-[11px] rx-accent-text hover:underline"
+                  >
+                    {useRecovery ? 'Use 6-digit authenticator code instead' : 'Lost device? Use single-use recovery code'}
+                  </button>
+                )}
+
+                <div className="flex gap-2">
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="rx-btn-primary flex-1 rounded-md py-2.5 text-xs"
+                  >
+                    {submitting ? 'Verifying...' : 'Verify MFA & Sign In'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('login');
+                      setMfaChallenge(null);
+                      setMfaCode('');
+                      setError('');
+                    }}
+                    className="rounded-md border px-4 py-2.5 text-xs opacity-80"
+                    style={{ borderColor: 'var(--rx-border-subtle)' }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : mode === 'forgot' ? (
               resetStep === 'request' ? (
                 <form onSubmit={handleSendResetCode} className="space-y-4">
                   <div className="text-sm font-bold">Verify your email to reset password</div>
@@ -616,8 +733,8 @@ export const AuthPage: React.FC = () => {
             )}
           </div>
 
-          <div className="glass-card rounded-lg p-4 flex items-center justify-between text-xs">
-            <span className="opacity-70">System roles:</span>
+          <div className="glass-card rounded-lg p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="opacity-70">Demo Driver / Admin Onboarding:</span>
             <div className="flex gap-2">
               <button
                 type="button"
@@ -629,11 +746,11 @@ export const AuthPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => fillOpsDemo('admin@riderx.ai', 'admin123')}
+                onClick={() => navigate('/admin-invite')}
                 className="rounded-md border px-3 py-1 font-medium hover:opacity-90"
                 style={{ borderColor: 'var(--rx-border-subtle)' }}
               >
-                Admin Login
+                Accept Admin Invite →
               </button>
             </div>
           </div>

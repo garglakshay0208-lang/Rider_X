@@ -1,4 +1,13 @@
 export type UserRole = 'passenger' | 'driver' | 'admin';
+export type AdminSubRole = 'SUPER_ADMIN' | 'OPERATIONS_ADMIN' | 'SUPPORT_ADMIN' | 'FINANCE_ADMIN';
+
+export interface AdminProfileSummary {
+  admin_role: AdminSubRole;
+  is_suspended: boolean;
+  mfa_enforced: boolean;
+  mfa_enrolled: boolean;
+  permissions: string[];
+}
 
 export interface DriverSummary {
   id: number;
@@ -22,6 +31,7 @@ export interface User {
   avatar_color: string;
   wallet_balance: number;
   driver?: DriverSummary;
+  admin?: AdminProfileSummary;
 }
 
 export interface VehicleCategory {

@@ -6,6 +6,7 @@
 #include <string>
 
 #include "../http_client.hpp"
+#include "../middleware/admin_auth.hpp"
 #include "../middleware/http_middleware.hpp"
 #include "../repositories/booking_repo.hpp"
 #include "../validators/validators.hpp"
@@ -559,8 +560,8 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     // ======================== ADMIN PORTAL ========================
 
     CROW_ROUTE(app, "/api/admin/overview").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
-        if (!claims || claims->role != "admin") return riderx::middleware::json_res(403, {{"error", "Admin access required."}});
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "overview:read");
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
         try {
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
@@ -690,8 +691,8 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     });
 
     CROW_ROUTE(app, "/api/admin/drivers/<int>/verify").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int drv_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
-        if (!claims || claims->role != "admin") return riderx::middleware::json_res(403, {{"error", "Admin access required."}});
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "drivers:verify");
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
         try {
             auto body = nlohmann::json::parse(req.body);
             std::string status = body.at("status").get<std::string>();
@@ -707,6 +708,11 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
                     pqxx::params{drv_id, status, avail});
             tx.exec("UPDATE driver_documents SET status = $2, reviewed_at = NOW() WHERE driver_id = $1",
                     pqxx::params{drv_id, doc_status});
+            riderx::middleware::record_admin_audit(
+                tx, auth.admin->user_id, auth.admin->email, auth.admin->admin_role,
+                "DRIVER_VERIFICATION_UPDATED", "driver", std::to_string(drv_id),
+                {{"status", status}}, riderx::middleware::client_ip(req)
+            );
             tx.commit();
             return riderx::middleware::json_res(200, {{"driver_id", drv_id}, {"verification_status", status}});
         } catch (...) {
@@ -715,31 +721,54 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     });
 
     CROW_ROUTE(app, "/api/admin/users/<int>/toggle").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int user_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
-        if (!claims || claims->role != "admin") return riderx::middleware::json_res(403, {{"error", "Admin access required."}});
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "passengers:manage");
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
         try {
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
+            auto ucheck = tx.exec("SELECT role, email FROM users WHERE id = $1 FOR UPDATE", pqxx::params{user_id});
+            if (ucheck.empty()) return riderx::middleware::json_res(404, {{"error", "User not found."}});
+            if (ucheck[0]["role"].as<std::string>() == "admin") {
+                return riderx::middleware::json_res(403, {{"error", "Use Super Admin security console (/api/admin/admins/<id>/suspend) to suspend admins."}});
+            }
             auto res = tx.exec("UPDATE users SET is_active = NOT is_active, updated_at = NOW() WHERE id = $1 RETURNING is_active", pqxx::params{user_id});
+            bool active = res[0]["is_active"].as<bool>();
+            riderx::middleware::record_admin_audit(
+                tx, auth.admin->user_id, auth.admin->email, auth.admin->admin_role,
+                active ? "USER_REACTIVATED" : "USER_SUSPENDED", "user", std::to_string(user_id),
+                {{"email", ucheck[0]["email"].as<std::string>()}}, riderx::middleware::client_ip(req)
+            );
             tx.commit();
-            if (res.empty()) return riderx::middleware::json_res(404, {{"error", "User not found."}});
-            return riderx::middleware::json_res(200, {{"user_id", user_id}, {"is_active", res[0]["is_active"].as<bool>()}});
+            return riderx::middleware::json_res(200, {{"user_id", user_id}, {"is_active", active}});
         } catch (...) {
             return riderx::middleware::json_res(400, {{"error", "Could not toggle user status."}});
         }
     });
 
     CROW_ROUTE(app, "/api/admin/vehicles/<int>").methods(crow::HTTPMethod::Put)([&](const crow::request& req, int vid) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
-        if (!claims || claims->role != "admin") return riderx::middleware::json_res(403, {{"error", "Admin access required."}});
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "vehicles:manage", 900);
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
         try {
             auto body = nlohmann::json::parse(req.body);
             double base = std::max(0.0, body.at("base_fare").get<double>());
             double per_km = std::max(0.0, body.at("per_km_rate").get<double>());
-            double per_min = std::max(0.0, body.at("per_min_rate").get<double>());
+            double per_min = body.contains("per_min_rate") ? std::max(0.0, body["per_min_rate"].get<double>()) : -1.0;
+            bool has_active = body.contains("is_active") && body["is_active"].is_boolean();
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
-            tx.exec("UPDATE vehicles SET base_fare=$2, per_km_rate=$3, per_min_rate=$4 WHERE id=$1", pqxx::params{vid, base, per_km, per_min});
+            if (per_min >= 0.0) {
+                tx.exec("UPDATE vehicles SET base_fare=$2, per_km_rate=$3, per_min_rate=$4 WHERE id=$1", pqxx::params{vid, base, per_km, per_min});
+            } else {
+                tx.exec("UPDATE vehicles SET base_fare=$2, per_km_rate=$3 WHERE id=$1", pqxx::params{vid, base, per_km});
+            }
+            if (has_active) {
+                tx.exec("UPDATE vehicles SET is_active=$2 WHERE id=$1", pqxx::params{vid, body["is_active"].get<bool>()});
+            }
+            riderx::middleware::record_admin_audit(
+                tx, auth.admin->user_id, auth.admin->email, auth.admin->admin_role,
+                "ADMIN_SENSITIVE_FINANCIAL", "vehicle", std::to_string(vid),
+                {{"base_fare", base}, {"per_km_rate", per_km}}, riderx::middleware::client_ip(req)
+            );
             tx.commit();
             return riderx::middleware::json_res(200, {{"vehicle_id", vid}, {"updated", true}});
         } catch (...) {
@@ -747,17 +776,52 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
         }
     });
 
+    CROW_ROUTE(app, "/api/admin/complaints").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "complaints:manage");
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
+        try {
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            auto cmps = tx.exec(
+                "SELECT c.id, c.booking_id, c.category, c.description, c.status, c.admin_notes, c.created_at, u.full_name "
+                "FROM complaints c JOIN users u ON u.id = c.user_id ORDER BY c.created_at DESC LIMIT 100"
+            );
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& c : cmps) {
+                arr.push_back({
+                    {"id", c["id"].as<int>()},
+                    {"booking_id", c["booking_id"].is_null() ? nlohmann::json(nullptr) : nlohmann::json(c["booking_id"].as<int>())},
+                    {"passenger_name", c["full_name"].as<std::string>()},
+                    {"category", c["category"].as<std::string>()},
+                    {"description", c["description"].as<std::string>()},
+                    {"status", c["status"].as<std::string>()},
+                    {"resolution_notes", c["admin_notes"].as<std::string>()},
+                    {"created_at", c["created_at"].as<std::string>()}
+                });
+            }
+            tx.commit();
+            return riderx::middleware::json_res(200, {{"complaints", arr}});
+        } catch (...) {
+            return riderx::middleware::json_res(500, {{"error", "Failed to load complaints."}});
+        }
+    });
+
     CROW_ROUTE(app, "/api/admin/complaints/<int>/resolve").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int cid) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
-        if (!claims || claims->role != "admin") return riderx::middleware::json_res(403, {{"error", "Admin access required."}});
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "complaints:manage");
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
         try {
             auto body = nlohmann::json::parse(req.body);
             std::string status = body.value("status", "resolved");
-            std::string notes = riderx::validators::trim(body.value("admin_notes", ""));
+            std::string notes = riderx::validators::trim(body.value("resolution_notes", body.value("admin_notes", "")));
             if (status != "open" && status != "in_review" && status != "resolved" && status != "closed") status = "resolved";
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
             tx.exec("UPDATE complaints SET status=$2, admin_notes=$3, resolved_at=NOW() WHERE id=$1", pqxx::params{cid, status, notes});
+            riderx::middleware::record_admin_audit(
+                tx, auth.admin->user_id, auth.admin->email, auth.admin->admin_role,
+                "COMPLAINT_RESOLVED", "complaint", std::to_string(cid),
+                {{"status", status}}, riderx::middleware::client_ip(req)
+            );
             tx.commit();
             return riderx::middleware::json_res(200, {{"complaint_id", cid}, {"status", status}});
         } catch (...) {

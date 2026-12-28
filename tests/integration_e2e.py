@@ -136,10 +136,11 @@ def run_integration_suite() -> None:
         unauth_read = client.get(f"/api/rides/{ride1['id']}", headers={"Authorization": f"Bearer {tok2}"})
         assert unauth_read.status_code == 403, unauth_read.text
 
-        # Admin / Driver login to verify OTP and complete ride
-        adm = client.post("/api/auth/login", json={"email": "admin@riderx.ai", "password": os.environ.get("RIDERX_DEMO_ADMIN_PASS", "admin123")})
-        assert adm.status_code == 200, adm.text
-        adm_tok = adm.json()["token"]
+        # Assigned Driver login to verify OTP and complete ride (no hardcoded admin accounts!)
+        drv_email = "manish@riderx.ai" if "Manish" in (ride1.get("driver_name") or "") else "suresh@riderx.ai"
+        drv_res = client.post("/api/auth/login", json={"email": drv_email, "password": os.environ.get("RIDERX_DEMO_DRIVER_PASS", "driver123")})
+        assert drv_res.status_code == 200, drv_res.text
+        adm_tok = drv_res.json()["token"]
 
         wrong_otp = "0000" if ride1["otp_code"] != "0000" else "9999"
         bad_v = client.post(
