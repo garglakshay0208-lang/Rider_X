@@ -16,8 +16,7 @@ namespace riderx::controllers {
 inline nlohmann::json fetch_user_profile_json(pqxx::work& tx, int uid) {
     auto ures = tx.exec(
         "SELECT u.id, u.full_name, u.email, u.phone, u.role, u.avatar_color, "
-        "COALESCE(w.balance_paise, 0) AS balance_paise, "
-        "COALESCE(w.promo_balance_paise, 0) AS promo_balance_paise "
+        "COALESCE(w.balance, 0.0) AS wallet_balance "
         "FROM users u LEFT JOIN wallets w ON w.user_id = u.id WHERE u.id = $1",
         pqxx::params{uid}
     );
@@ -25,8 +24,6 @@ inline nlohmann::json fetch_user_profile_json(pqxx::work& tx, int uid) {
 
     const auto& u = ures[0];
     std::string role = u["role"].as<std::string>();
-    int64_t bal_p = u["balance_paise"].as<int64_t>();
-    int64_t promo_p = u["promo_balance_paise"].as<int64_t>();
     nlohmann::json obj = {
         {"id", uid},
         {"full_name", u["full_name"].as<std::string>()},
@@ -34,10 +31,7 @@ inline nlohmann::json fetch_user_profile_json(pqxx::work& tx, int uid) {
         {"phone", u["phone"].as<std::string>()},
         {"role", role},
         {"avatar_color", u["avatar_color"].as<std::string>()},
-        {"wallet_balance", static_cast<double>(bal_p) / 100.0},
-        {"wallet_balance_paise", bal_p},
-        {"promo_balance", static_cast<double>(promo_p) / 100.0},
-        {"promo_balance_paise", promo_p}
+        {"wallet_balance", u["wallet_balance"].as<double>()}
     };
 
     if (role == "driver") {
@@ -172,13 +166,15 @@ void register_auth_routes(App& app, riderx::middleware::AppContext& ctx) {
             );
             int uid = ures[0]["id"].as<int>();
 
-            // Initialize unique persistent Wallet at INR 0 (cash & promo paise = 0) and Passenger profile
+            // Initialize normalized Wallet & Passenger/Driver profiles
+            tx.exec("INSERT INTO wallets (user_id, balance) VALUES ($1, 2000.00)", pqxx::params{uid});
+            auto wres = tx.exec("SELECT id FROM wallets WHERE user_id = $1", pqxx::params{uid});
             tx.exec(
-                "INSERT INTO wallets (user_id, balance, balance_paise, promo_balance_paise) "
-                "VALUES ($1, 0.00, 0, 0) ON CONFLICT (user_id) DO NOTHING",
-                pqxx::params{uid}
+                "INSERT INTO wallet_transactions (wallet_id, tx_type, amount, balance_after, description) "
+                "VALUES ($1, 'credit', 2000.00, 2000.00, 'Welcome Mobility Credit')",
+                pqxx::params{wres[0]["id"].as<int>()}
             );
-            tx.exec("INSERT INTO passengers (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", pqxx::params{uid});
+            tx.exec("INSERT INTO passengers (user_id) VALUES ($1)", pqxx::params{uid});
 
             if (role == "driver") {
                 int vid = body.value("vehicle_category_id", 5);

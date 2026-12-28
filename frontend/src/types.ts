@@ -272,12 +272,9 @@ export interface ExpenseAnalytics {
 
 export interface WalletTransaction {
   id: number;
-  passenger_id?: number | null;
-  user_id?: number;
   tx_type: 'credit' | 'debit' | 'refund' | 'topup';
-  category?: 'credit' | 'debit' | 'deposit' | 'recharge' | 'ride_payment' | 'refund' | 'promo_credit' | 'promo_expiry' | 'withdrawal' | 'admin_adjustment';
+  category?: 'credit' | 'debit' | 'recharge' | 'ride_payment' | 'refund' | 'promo_credit' | 'promo_expiry' | 'admin_adjustment';
   balance_bucket?: 'cash' | 'promo';
-  payment_method?: string;
   status?: 'pending' | 'completed' | 'failed' | 'cancelled';
   amount: number;
   amount_paise?: number;
@@ -292,81 +289,6 @@ export interface WalletTransaction {
   gateway_ref?: string;
   metadata?: Record<string, unknown>;
   created_at: string;
-}
-
-export interface MonthlyExpenseReport {
-  period: { year: number; month: number; label: string; timezone: string };
-  summary: {
-    gross_ride_payments_inr: number;
-    refunds_received_inr: number;
-    net_expenditure_inr: number;
-    completed_rides: number;
-    average_per_ride_inr: number;
-  };
-  comparison: {
-    year: number;
-    month: number;
-    label: string;
-    net_expenditure_inr: number;
-    delta_inr: number;
-    delta_pct: number;
-  };
-  weekly_breakdown: { week: number; label: string; rides: number; spent_inr: number }[];
-  daily_history: { date: string; rides: number; spent_inr: number }[];
-  payment_method_breakdown: { method: string; rides: number; total_inr: number; share_pct: number }[];
-  monthly_trends: {
-    year: number;
-    month: number;
-    label: string;
-    rides: number;
-    gross_inr: number;
-    refunds_inr: number;
-    net_inr: number;
-  }[];
-  transactions: {
-    payment_id: number;
-    booking_id: number;
-    booking_code: string;
-    corridor: string;
-    method: string;
-    status: string;
-    amount_inr: number;
-    refund_inr: number;
-    transaction_ref: string;
-    settled_at: string;
-  }[];
-}
-
-export interface YearlyExpenseReport {
-  year: number;
-  timezone: string;
-  summary: {
-    gross_ride_payments_inr: number;
-    refunds_received_inr: number;
-    net_expenditure_inr: number;
-    completed_rides: number;
-    average_per_ride_inr: number;
-  };
-  months: {
-    month: number;
-    label: string;
-    rides: number;
-    gross_inr: number;
-    refunds_inr: number;
-    net_inr: number;
-  }[];
-}
-
-export interface PromoCampaign {
-  id: number;
-  code: string;
-  title: string;
-  reward_type: string;
-  amount_inr: number;
-  valid_days: number;
-  eligibility_note: string;
-  redeemed: boolean;
-  expires_at: string;
 }
 
 export interface WalletRechargeOrder {
@@ -404,22 +326,12 @@ export interface WalletDashboardData {
     total_refunded_paise: number;
     pending_recharges_count: number;
   };
-  monthly_spend?: {
-    gross_ride_payments_inr: number;
-    refunds_received_inr: number;
-    net_expenditure_inr: number;
-    completed_rides: number;
-    average_per_ride_inr: number;
-  };
-  monthly_period?: { year: number; month: number; label: string; timezone: string };
-  pagination?: { page: number; limit: number; total: number; total_pages: number };
   gateway?: {
     provider: string;
     mode: 'disabled' | 'sandbox' | 'live';
     configured: boolean;
     checkout_key_id: string;
     webhook_enabled: boolean;
-    withdrawals_enabled?: boolean;
     presets_inr: number[];
   };
   transactions: WalletTransaction[];
