@@ -331,7 +331,7 @@ inline RechargeSettleResult settle_recharge_order(
     const std::string& failure_reason = ""
 ) {
     auto r = tx.exec(
-        "SELECT id, user_id, wallet_id, amount_paise, status, provider "
+        "SELECT id, user_id, wallet_id, amount_paise, status, provider, payment_channel, upi_id "
         "FROM wallet_recharges WHERE gateway_order_id = $1 FOR UPDATE",
         pqxx::params{gateway_order_id}
     );
@@ -344,6 +344,8 @@ inline RechargeSettleResult settle_recharge_order(
     int wid = r[0]["wallet_id"].as<int>();
     int64_t amt_paise = r[0]["amount_paise"].as<int64_t>();
     std::string cur_status = r[0]["status"].as<std::string>();
+    std::string pay_chan = r[0]["payment_channel"].as<std::string>();
+    std::string upi_vpa = r[0]["upi_id"].as<std::string>();
 
     if (cur_status == "paid") {
         auto lw = lock_and_sync_wallet(tx, uid);
@@ -367,6 +369,9 @@ inline RechargeSettleResult settle_recharge_order(
         );
 
         std::string gw_ref = gateway_payment_id.empty() ? gateway_order_id : gateway_payment_id;
+        std::string settled_desc = !upi_vpa.empty()
+            ? ("UPI Recharge Settled (" + upi_vpa + " • " + gw_ref + ")")
+            : (pay_chan.rfind("upi", 0) == 0 ? ("UPI Recharge Settled (" + gw_ref + ")") : ("Wallet Recharge Settled (" + gw_ref + ")"));
         // Update matching pending transaction created during order initiation if present
         auto pending_tx = tx.exec(
             "SELECT id FROM wallet_transactions WHERE recharge_id = $1 AND status = 'pending' FOR UPDATE",
@@ -379,7 +384,7 @@ inline RechargeSettleResult settle_recharge_order(
                 pqxx::params{
                     pending_tx[0]["id"].as<int>(),
                     next_inr, next_paise, gw_ref,
-                    "Wallet Recharge Settled (" + gw_ref + ")"
+                    settled_desc
                 }
             );
         } else {
@@ -392,7 +397,7 @@ inline RechargeSettleResult settle_recharge_order(
                     wid, rid,
                     paise_to_inr(amt_paise), amt_paise,
                     next_inr, next_paise,
-                    "Wallet Recharge Settled (" + gw_ref + ")",
+                    settled_desc,
                     gw_ref, "recharge:" + gateway_order_id
                 }
             );

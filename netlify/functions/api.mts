@@ -2180,7 +2180,11 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       ptx.status = 'completed';
       ptx.balance_after = currentUser.wallet_balance;
       ptx.gateway_ref = payId;
-      ptx.description = `Wallet Recharge Settled (${payId})`;
+      ptx.description = rec.upi_id
+        ? `UPI Recharge Settled (${rec.upi_id} • ${payId})`
+        : rec.payment_channel?.startsWith('upi')
+        ? `UPI Recharge Settled (${payId})`
+        : `Wallet Recharge Settled (${payId})`;
     }
     await saveDb(db);
     return json(200, {
