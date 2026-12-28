@@ -6,6 +6,7 @@
 #include "../src/security/crypto.hpp"
 #include "../src/security/rate_limiter.hpp"
 #include "../src/security/totp.hpp"
+#include "../src/services/expense_tracker.hpp"
 #include "../src/services/fare_calculator.hpp"
 #include "../src/services/wallet_service.hpp"
 #include "../src/validators/validators.hpp"
@@ -165,6 +166,34 @@ void test_wallet_paise_gateway_and_refunds() {
 
     auto r4 = riderx::services::evaluate_cancellation_refund(43000, "RIDE_STARTED", 600);
     assert(!r4.eligible && r4.refund_paise == 0);
+
+    // Monthly tracker pure helpers & CSV formatter
+    assert(riderx::services::month_short_label(2026, 12) == "Dec 2026");
+    assert(riderx::services::month_short_label(2026, 1) == "Jan 2026");
+    auto prev1 = riderx::services::prev_year_month(2026, 1);
+    assert(prev1.first == 2025 && prev1.second == 12);
+    auto prev2 = riderx::services::prev_year_month(2026, 12);
+    assert(prev2.first == 2026 && prev2.second == 11);
+
+    nlohmann::json sample_tracker = {
+        {"period", {{"label", "Dec 2026"}, {"timezone", "Asia/Kolkata"}}},
+        {"summary", {
+            {"gross_ride_payments_inr", 3500.0},
+            {"refunds_received_inr", 300.0},
+            {"net_expenditure_inr", 3200.0},
+            {"completed_rides", 18},
+            {"average_per_ride_inr", 194.44}
+        }},
+        {"payment_method_breakdown", nlohmann::json::array({
+            {{"method", "wallet"}, {"rides", 12}, {"total_inr", 2400.0}, {"share_pct", 68.6}}
+        })},
+        {"transactions", nlohmann::json::array({
+            {{"booking_code", "RX-10099"}, {"corridor", "Karnal -> Delhi"}, {"method", "wallet"}, {"amount_inr", 350.0}, {"refund_inr", 0.0}, {"status", "completed"}, {"transaction_ref", "WAL-1"}, {"settled_at", "2026-12-28T10:00:00Z"}}
+        })}
+    };
+    const std::string csv = riderx::services::format_monthly_report_csv(sample_tracker);
+    assert(csv.find("Net Travel Expenditure (INR),3200.00") != std::string::npos);
+    assert(csv.find("RX-10099") != std::string::npos);
 
     std::cout << "[PASS] test_wallet_paise_gateway_and_refunds\n";
 }

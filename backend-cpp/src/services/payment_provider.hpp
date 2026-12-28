@@ -20,6 +20,7 @@ struct PaymentResult {
     int64_t cash_applied_paise = 0;
     int64_t promo_applied_paise = 0;
     int64_t cash_balance_after_paise = 0;
+    int64_t shortfall_paise = 0;
     std::string error;
 };
 
@@ -48,7 +49,7 @@ public:
         return {
             true, "cash_ledger", "completed",
             "CASH-" + booking_code + "-" + riderx::security::random_hex(3),
-            false, inr_to_paise(amount_inr), 0, 0, ""
+            false, inr_to_paise(amount_inr), 0, 0, 0, ""
         };
     }
 };
@@ -77,13 +78,13 @@ public:
             return {
                 false, "riderx_wallet", "failed", "", false,
                 debit.cash_applied_paise, debit.promo_applied_paise,
-                debit.cash_balance_after_paise, debit.error
+                debit.cash_balance_after_paise, debit.shortfall_paise, debit.error
             };
         }
         return {
             true, "riderx_wallet", "completed", tx_ref, true,
             debit.cash_applied_paise, debit.promo_applied_paise,
-            debit.cash_balance_after_paise, ""
+            debit.cash_balance_after_paise, 0, ""
         };
     }
 };
@@ -101,7 +102,7 @@ public:
         if (!upi_id.empty()) ref += "-UPI";
         return {
             true, "razorpay_upi", "initiated", ref, false,
-            inr_to_paise(amount_inr), 0, 0, ""
+            inr_to_paise(amount_inr), 0, 0, 0, ""
         };
     }
 };

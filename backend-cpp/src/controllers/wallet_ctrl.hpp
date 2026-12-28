@@ -1,8 +1,10 @@
 #pragma once
 
 #include <crow.h>
+#include <iomanip>
 #include <nlohmann/json.hpp>
 #include <pqxx/pqxx>
+#include <sstream>
 #include <string>
 
 #include "../http_client.hpp"
@@ -10,6 +12,8 @@
 #include "../middleware/http_middleware.hpp"
 #include "../repositories/booking_repo.hpp"
 #include "../security/crypto.hpp"
+#include "../services/expense_tracker.hpp"
+#include "../services/payment_checkout.hpp"
 #include "../services/wallet_ledger.hpp"
 #include "../services/wallet_service.hpp"
 #include "../utils/logger.hpp"
@@ -19,17 +23,45 @@ namespace riderx::controllers {
 
 template <typename App>
 void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
-    // 1. WALLET DASHBOARD, METRICS & FILTERED TRANSACTION HISTORY
-    CROW_ROUTE(app, "/api/passenger/wallet").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
+    auto build_tx_where = [](const std::string& filter_type, const std::string& filter_status) {
+        std::string w = "WHERE wt.wallet_id = $1";
+        if (filter_type == "credit") {
+            w += " AND wt.tx_type IN ('credit','topup','refund')";
+        } else if (filter_type == "debit") {
+            w += " AND wt.tx_type = 'debit'";
+        } else if (filter_type == "deposit" || filter_type == "recharge" || filter_type == "topup") {
+            w += " AND (wt.category IN ('deposit','recharge') OR wt.tx_type = 'topup')";
+        } else if (filter_type == "ride_payment") {
+            w += " AND wt.category = 'ride_payment'";
+        } else if (filter_type == "refund") {
+            w += " AND (wt.category = 'refund' OR wt.tx_type = 'refund')";
+        } else if (filter_type == "promo_credit") {
+            w += " AND wt.balance_bucket = 'promo'";
+        } else if (filter_type == "withdrawal") {
+            w += " AND wt.category = 'withdrawal'";
+        } else if (filter_type == "admin_adjustment") {
+            w += " AND wt.category = 'admin_adjustment'";
+        }
+        if (filter_status == "pending" || filter_status == "completed" || filter_status == "failed" || filter_status == "cancelled") {
+            w += " AND wt.status = '" + filter_status + "'";
+        }
+        return w;
+    };
+
+    // Shared Handler: GET /api/passenger/wallet & /api/wallet
+    auto get_wallet_dashboard = [&](const crow::request& req) -> crow::response {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             const char* q_type = req.url_params.get("type");
             const char* q_status = req.url_params.get("status");
+            const char* q_page = req.url_params.get("page");
             const char* q_limit = req.url_params.get("limit");
             std::string filter_type = q_type ? riderx::validators::to_lower(q_type) : "all";
             std::string filter_status = q_status ? riderx::validators::to_lower(q_status) : "all";
-            int limit = q_limit ? std::clamp(std::atoi(q_limit), 1, 200) : 60;
+            int limit = q_limit ? std::clamp(std::atoi(q_limit), 1, 200) : 25;
+            int page = q_page ? std::max(1, std::atoi(q_page)) : 1;
+            int offset = (page - 1) * limit;
 
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
@@ -38,7 +70,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
 
             auto agg = tx.exec(
                 "SELECT "
-                "COALESCE(SUM(amount_paise) FILTER (WHERE status='completed' AND category IN ('recharge','credit','admin_adjustment') AND tx_type IN ('topup','credit')), 0) AS total_added_paise, "
+                "COALESCE(SUM(amount_paise) FILTER (WHERE status='completed' AND category IN ('deposit','recharge','credit','admin_adjustment') AND tx_type IN ('topup','credit')), 0) AS total_added_paise, "
                 "COALESCE(SUM(amount_paise) FILTER (WHERE status='completed' AND category='ride_payment' AND balance_bucket='cash'), 0) AS total_spent_paise, "
                 "COALESCE(SUM(amount_paise) FILTER (WHERE status='completed' AND category='refund'), 0) AS total_refunded_paise, "
                 "(SELECT COUNT(*) FROM wallet_recharges WHERE user_id = $2 AND status IN ('created','pending')) AS pending_recharges "
@@ -46,33 +78,19 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 pqxx::params{lw.wallet_id, claims->user_id}
             );
 
-            std::string where_clause = "WHERE wt.wallet_id = $1";
-            if (filter_type == "credit") {
-                where_clause += " AND wt.tx_type IN ('credit','topup','refund')";
-            } else if (filter_type == "debit") {
-                where_clause += " AND wt.tx_type = 'debit'";
-            } else if (filter_type == "recharge" || filter_type == "topup") {
-                where_clause += " AND (wt.category = 'recharge' OR wt.tx_type = 'topup')";
-            } else if (filter_type == "ride_payment") {
-                where_clause += " AND wt.category = 'ride_payment'";
-            } else if (filter_type == "refund") {
-                where_clause += " AND (wt.category = 'refund' OR wt.tx_type = 'refund')";
-            } else if (filter_type == "promo_credit") {
-                where_clause += " AND wt.balance_bucket = 'promo'";
-            }
-
-            if (filter_status == "pending" || filter_status == "completed" || filter_status == "failed" || filter_status == "cancelled") {
-                where_clause += " AND wt.status = '" + filter_status + "'";
-            }
+            std::string where_clause = build_tx_where(filter_type, filter_status);
+            auto cnt_res = tx.exec("SELECT COUNT(*) AS cnt FROM wallet_transactions wt " + where_clause, pqxx::params{lw.wallet_id});
+            int total_tx = cnt_res[0]["cnt"].as<int>();
+            int total_pages = std::max(1, (total_tx + limit - 1) / limit);
 
             auto txs = tx.exec(
-                "SELECT wt.id, wt.booking_id, wt.payment_id, wt.recharge_id, wt.refund_id, "
-                "wt.tx_type, wt.category, wt.balance_bucket, wt.status, "
+                "SELECT wt.id, wt.passenger_id, wt.booking_id, wt.payment_id, wt.recharge_id, wt.refund_id, "
+                "wt.tx_type, wt.category, wt.balance_bucket, wt.payment_method, wt.status, "
                 "wt.amount_paise, wt.balance_after_paise, wt.description, wt.gateway_ref, wt.metadata_json, wt.created_at, "
                 "COALESCE(b.booking_code, '') AS booking_code "
                 "FROM wallet_transactions wt LEFT JOIN bookings b ON b.id = wt.booking_id " +
-                where_clause + " ORDER BY wt.created_at DESC, wt.id DESC LIMIT $2",
-                pqxx::params{lw.wallet_id, limit}
+                where_clause + " ORDER BY wt.created_at DESC, wt.id DESC LIMIT $2 OFFSET $3",
+                pqxx::params{lw.wallet_id, limit, offset}
             );
 
             nlohmann::json arr = nlohmann::json::array();
@@ -81,6 +99,8 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 int64_t bal_p = t["balance_after_paise"].as<int64_t>();
                 arr.push_back({
                     {"id", t["id"].as<int>()},
+                    {"passenger_id", t["passenger_id"].is_null() ? nlohmann::json(nullptr) : nlohmann::json(t["passenger_id"].as<int>())},
+                    {"user_id", claims->user_id},
                     {"booking_id", t["booking_id"].is_null() ? nlohmann::json(nullptr) : nlohmann::json(t["booking_id"].as<int>())},
                     {"booking_code", t["booking_code"].as<std::string>()},
                     {"payment_id", t["payment_id"].is_null() ? nlohmann::json(nullptr) : nlohmann::json(t["payment_id"].as<int>())},
@@ -89,6 +109,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                     {"tx_type", t["tx_type"].as<std::string>()},
                     {"category", t["category"].as<std::string>()},
                     {"balance_bucket", t["balance_bucket"].as<std::string>()},
+                    {"payment_method", t["payment_method"].as<std::string>()},
                     {"status", t["status"].as<std::string>()},
                     {"amount", riderx::services::paise_to_inr(amt_p)},
                     {"amount_paise", amt_p},
@@ -137,6 +158,15 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 });
             }
 
+            // Current IST month spend card
+            auto cur_ym = tx.exec(
+                "SELECT EXTRACT(YEAR FROM NOW() AT TIME ZONE 'Asia/Kolkata')::int AS y, "
+                "EXTRACT(MONTH FROM NOW() AT TIME ZONE 'Asia/Kolkata')::int AS m"
+            );
+            int cur_y = cur_ym[0]["y"].as<int>();
+            int cur_m = cur_ym[0]["m"].as<int>();
+            auto cur_month = riderx::services::compute_monthly_tracker(tx, claims->user_id, cur_y, cur_m);
+
             int64_t added_p = agg[0]["total_added_paise"].as<int64_t>();
             int64_t spent_p = agg[0]["total_spent_paise"].as<int64_t>();
             int64_t refunded_p = agg[0]["total_refunded_paise"].as<int64_t>();
@@ -150,7 +180,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 {"promo_balance", riderx::services::paise_to_inr(lw.promo_balance_paise)},
                 {"promo_balance_paise", lw.promo_balance_paise},
                 {"promo_expires_at", lw.promo_expires_at},
-                {"promo_rule", "Promotional credits can offset up to 20% of ride fare per trip before expiry."},
+                {"promo_rule", "Promotional credits can offset up to 20% of ride fare per trip before expiry and cannot be withdrawn as cash."},
                 {"currency", lw.currency},
                 {"summary", {
                     {"total_added", riderx::services::paise_to_inr(added_p)},
@@ -161,12 +191,16 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                     {"total_refunded_paise", refunded_p},
                     {"pending_recharges_count", pending_cnt}
                 }},
+                {"monthly_spend", cur_month["summary"]},
+                {"monthly_period", cur_month["period"]},
+                {"pagination", {{"page", page}, {"limit", limit}, {"total", total_tx}, {"total_pages", total_pages}}},
                 {"gateway", {
                     {"provider", "razorpay"},
                     {"mode", ctx.config.payment_mode},
                     {"configured", gw_configured},
                     {"checkout_key_id", gw_configured ? ctx.config.razorpay_key_id : ""},
                     {"webhook_enabled", !ctx.config.razorpay_webhook_secret.empty()},
+                    {"withdrawals_enabled", ctx.config.withdrawals_enabled},
                     {"presets_inr", {100, 500, 1000, 2000}}
                 }},
                 {"transactions", arr},
@@ -176,25 +210,134 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             riderx::logger::error("wallet_load_failed", {{"user_id", claims->user_id}, {"error", ex.what()}});
             return riderx::middleware::json_res(500, {{"error", "Could not load wallet ledger."}});
         }
+    };
+    CROW_ROUTE(app, "/api/passenger/wallet").methods(crow::HTTPMethod::Get)(get_wallet_dashboard);
+    CROW_ROUTE(app, "/api/wallet").methods(crow::HTTPMethod::Get)(get_wallet_dashboard);
+    CROW_ROUTE(app, "/api/wallet/transactions").methods(crow::HTTPMethod::Get)(get_wallet_dashboard);
+
+    CROW_ROUTE(app, "/api/wallet/balance").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        auto lease = ctx.pool->acquire();
+        pqxx::work tx(lease.get());
+        auto lw = riderx::services::lock_and_sync_wallet(tx, claims->user_id);
+        tx.commit();
+        return riderx::middleware::json_res(200, {
+            {"wallet_id", lw.wallet_id},
+            {"user_id", claims->user_id},
+            {"balance", riderx::services::paise_to_inr(lw.balance_paise)},
+            {"balance_paise", lw.balance_paise},
+            {"promo_balance", riderx::services::paise_to_inr(lw.promo_balance_paise)},
+            {"promo_balance_paise", lw.promo_balance_paise},
+            {"currency", lw.currency}
+        });
     });
 
-    // 2. EXPLICITLY REJECT LEGACY UNVERIFIED DIRECT TOPUP ENDPOINT
+    // Single TX Detail + Downloadable Receipt (Strict IDOR Ownership Check)
+    auto get_single_tx = [&](const crow::request& req, int tx_id) -> crow::response {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        auto lease = ctx.pool->acquire();
+        pqxx::work tx(lease.get());
+        auto res = tx.exec(
+            "SELECT wt.*, w.user_id AS owner_user_id, u.full_name, u.email, COALESCE(b.booking_code, '') AS booking_code "
+            "FROM wallet_transactions wt "
+            "JOIN wallets w ON w.id = wt.wallet_id "
+            "JOIN users u ON u.id = w.user_id "
+            "LEFT JOIN bookings b ON b.id = wt.booking_id "
+            "WHERE wt.id = $1",
+            pqxx::params{tx_id}
+        );
+        if (res.empty()) return riderx::middleware::json_res(404, {{"error", "Transaction not found."}});
+        if (res[0]["owner_user_id"].as<int>() != claims->user_id && claims->role != "admin") {
+            return riderx::middleware::json_res(403, {{"error", "Forbidden: cannot access another passenger's transaction."}});
+        }
+        const auto& t = res[0];
+        tx.commit();
+        return riderx::middleware::json_res(200, {
+            {"transaction", {
+                {"id", t["id"].as<int>()},
+                {"passenger_id", t["passenger_id"].is_null() ? nlohmann::json(nullptr) : nlohmann::json(t["passenger_id"].as<int>())},
+                {"user_id", t["owner_user_id"].as<int>()},
+                {"passenger_name", t["full_name"].as<std::string>()},
+                {"tx_type", t["tx_type"].as<std::string>()},
+                {"category", t["category"].as<std::string>()},
+                {"payment_method", t["payment_method"].as<std::string>()},
+                {"balance_bucket", t["balance_bucket"].as<std::string>()},
+                {"status", t["status"].as<std::string>()},
+                {"amount", riderx::services::paise_to_inr(t["amount_paise"].as<int64_t>())},
+                {"amount_paise", t["amount_paise"].as<int64_t>()},
+                {"balance_after", riderx::services::paise_to_inr(t["balance_after_paise"].as<int64_t>())},
+                {"description", t["description"].as<std::string>()},
+                {"booking_id", t["booking_id"].is_null() ? nlohmann::json(nullptr) : nlohmann::json(t["booking_id"].as<int>())},
+                {"booking_code", t["booking_code"].as<std::string>()},
+                {"gateway_ref", t["gateway_ref"].as<std::string>()},
+                {"created_at", t["created_at"].as<std::string>()}
+            }}
+        });
+    };
+    CROW_ROUTE(app, "/api/wallet/transactions/<int>").methods(crow::HTTPMethod::Get)(get_single_tx);
+
+    CROW_ROUTE(app, "/api/wallet/transactions/<int>/receipt").methods(crow::HTTPMethod::Get)([&](const crow::request& req, int tx_id) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        auto lease = ctx.pool->acquire();
+        pqxx::work tx(lease.get());
+        auto res = tx.exec(
+            "SELECT wt.*, w.user_id AS owner_user_id, u.full_name, u.email, COALESCE(b.booking_code, '') AS booking_code "
+            "FROM wallet_transactions wt "
+            "JOIN wallets w ON w.id = wt.wallet_id JOIN users u ON u.id = w.user_id "
+            "LEFT JOIN bookings b ON b.id = wt.booking_id WHERE wt.id = $1",
+            pqxx::params{tx_id}
+        );
+        if (res.empty()) return riderx::middleware::json_res(404, {{"error", "Transaction not found."}});
+        if (res[0]["owner_user_id"].as<int>() != claims->user_id && claims->role != "admin") {
+            return riderx::middleware::json_res(403, {{"error", "Forbidden"}});
+        }
+        const auto& t = res[0];
+        std::ostringstream doc;
+        doc << "========================================\n"
+            << "         RIDER X WALLET RECEIPT         \n"
+            << "========================================\n"
+            << "Receipt ID    : TX-" << t["id"].as<int>() << "\n"
+            << "Passenger     : " << t["full_name"].as<std::string>() << " (" << t["email"].as<std::string>() << ")\n"
+            << "Date / Time   : " << t["created_at"].as<std::string>() << "\n"
+            << "Category      : " << t["category"].as<std::string>() << "\n"
+            << "Payment Method: " << t["payment_method"].as<std::string>() << "\n"
+            << "Amount (INR)  : " << std::fixed << std::setprecision(2) << riderx::services::paise_to_inr(t["amount_paise"].as<int64_t>()) << "\n"
+            << "Balance After : " << std::fixed << std::setprecision(2) << riderx::services::paise_to_inr(t["balance_after_paise"].as<int64_t>()) << "\n"
+            << "Status        : " << t["status"].as<std::string>() << "\n"
+            << "Booking Code  : " << (t["booking_code"].as<std::string>().empty() ? "N/A" : t["booking_code"].as<std::string>()) << "\n"
+            << "Gateway Ref   : " << (t["gateway_ref"].as<std::string>().empty() ? "N/A" : t["gateway_ref"].as<std::string>()) << "\n"
+            << "Description   : " << t["description"].as<std::string>() << "\n"
+            << "========================================\n";
+        tx.commit();
+        crow::response r(200, doc.str());
+        r.set_header("Content-Type", "text/plain; charset=utf-8");
+        r.set_header("Content-Disposition", "attachment; filename=\"riderx-receipt-TX-" + std::to_string(tx_id) + ".txt\"");
+        return r;
+    });
+
+    // Reject unverified direct topup
     CROW_ROUTE(app, "/api/passenger/wallet/topup").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         return riderx::middleware::json_res(403, {
-            {"error", "Direct unverified wallet top-up is disabled. Initiate a payment gateway order via /api/passenger/wallet/recharges and settle with verified signature or webhook."},
+            {"error", "Direct unverified wallet top-up is disabled. Initiate a payment gateway order and settle with verified signature or webhook."},
             {"code", "GATEWAY_VERIFICATION_REQUIRED"}
         });
     });
 
-    // 3. CREATE WALLET RECHARGE ORDER (Gateway-Backed + Idempotent; Never Auto-Credits)
-    CROW_ROUTE(app, "/api/passenger/wallet/recharges").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
+    // Shared Handler: Create Deposit / Recharge Order
+    auto create_deposit_order = [&](const crow::request& req) -> crow::response {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        if (!ctx.rate_limiter.allow("wallet_dep:" + std::to_string(claims->user_id), 20, 60)) {
+            return riderx::middleware::json_res(429, {{"error", "Too many deposit order requests. Try again shortly."}});
+        }
         if (ctx.config.payment_mode == "disabled") {
             return riderx::middleware::json_res(503, {
-                {"error", "Payment gateway credentials (RIDERX_RAZORPAY_KEY_ID / RIDERX_RAZORPAY_KEY_SECRET or sandbox RIDERX_PAYMENT_WEBHOOK_SECRET) are not configured. Wallet top-up requires merchant verification."},
+                {"error", "Payment gateway credentials (RIDERX_RAZORPAY_KEY_ID / RIDERX_RAZORPAY_KEY_SECRET) are not configured. Wallet top-up requires merchant verification."},
                 {"code", "GATEWAY_NOT_CONFIGURED"}
             });
         }
@@ -207,7 +350,9 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             }
 
             std::string pay_channel = riderx::validators::to_lower(riderx::validators::trim(body.value("payment_channel", "gateway")));
-            if (pay_channel != "upi_id" && pay_channel != "upi_qr" && pay_channel != "upi_app" && pay_channel != "gateway") {
+            if (pay_channel != "upi_id" && pay_channel != "upi_qr" && pay_channel != "upi_app" &&
+                pay_channel != "gpay" && pay_channel != "phonepe" && pay_channel != "bhim" &&
+                pay_channel != "card" && pay_channel != "netbanking" && pay_channel != "gateway") {
                 pay_channel = "gateway";
             }
             std::string upi_id = riderx::validators::to_lower(riderx::validators::trim(body.value("upi_id", "")));
@@ -235,9 +380,9 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                     std::string vpa = !ctx.config.merchant_upi_vpa.empty()
                         ? ctx.config.merchant_upi_vpa
                         : (ctx.config.payment_mode == "sandbox" ? "riderx.sandbox@okaxis" : "");
-                    std::string uri = vpa.empty()
-                        ? ""
-                        : ("upi://pay?pa=" + vpa + "&pn=RiderX%20Wallet&am=" + std::to_string(riderx::services::paise_to_inr(ap)).substr(0, std::to_string(riderx::services::paise_to_inr(ap)).find('.') + 3) + "&cu=INR&tr=" + oid + "&tn=Wallet%20Topup");
+                    std::string amt_s = std::to_string(riderx::services::paise_to_inr(ap));
+                    amt_s = amt_s.substr(0, amt_s.find('.') + 3);
+                    std::string uri = vpa.empty() ? "" : ("upi://pay?pa=" + vpa + "&pn=RiderX%20Wallet&am=" + amt_s + "&cu=INR&tr=" + oid + "&tn=Wallet%20Topup");
                     tx.commit();
                     return riderx::middleware::json_res(200, {
                         {"idempotent_replay", true},
@@ -281,7 +426,6 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             }
 
             if (order_id.empty()) {
-                // Sandbox/local HMAC order ID when live Razorpay API keys are not enabled
                 order_id = "order_rx_sbx_" + riderx::security::random_hex(6);
                 provider_used = "razorpay_sandbox";
             }
@@ -297,17 +441,17 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             std::string exp_at = ins[0]["expires_at"].as<std::string>();
 
             std::string pending_desc = !upi_id.empty()
-                ? ("UPI Recharge Pending (" + upi_id + ")")
-                : (pay_channel.rfind("upi", 0) == 0 ? ("UPI Recharge Pending (" + order_id + ")") : ("Wallet Recharge Pending (" + order_id + ")"));
+                ? ("UPI Deposit Pending (" + upi_id + ")")
+                : ("Wallet Recharge Pending (" + order_id + ")");
+            std::string pm_label = (pay_channel == "card" || pay_channel == "netbanking" || pay_channel == "gateway") ? pay_channel : "upi";
 
-            // Record pending ledger item for transparent User TX History without altering balance_paise
             tx.exec(
                 "INSERT INTO wallet_transactions "
-                "(wallet_id, recharge_id, tx_type, category, balance_bucket, status, amount, amount_paise, "
+                "(wallet_id, passenger_id, recharge_id, tx_type, category, balance_bucket, payment_method, status, amount, amount_paise, "
                 "balance_after, balance_after_paise, description, gateway_ref) "
-                "VALUES ($1, $2, 'topup', 'recharge', 'cash', 'pending', $3, $4, $5, $6, $7, $8)",
+                "VALUES ($1, $2, $3, 'topup', 'recharge', 'cash', $4, 'pending', $5, $6, $7, $8, $9, $10)",
                 pqxx::params{
-                    lw.wallet_id, rid,
+                    lw.wallet_id, lw.passenger_id, rid, pm_label,
                     riderx::services::paise_to_inr(amt_paise), amt_paise,
                     riderx::services::paise_to_inr(lw.balance_paise), lw.balance_paise,
                     pending_desc, order_id
@@ -342,9 +486,11 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
         } catch (const std::exception& ex) {
             return riderx::middleware::json_res(400, {{"error", std::string("Could not create recharge order: ") + ex.what()}});
         }
-    });
+    };
+    CROW_ROUTE(app, "/api/passenger/wallet/recharges").methods(crow::HTTPMethod::Post)(create_deposit_order);
+    CROW_ROUTE(app, "/api/wallet/deposit/create-order").methods(crow::HTTPMethod::Post)(create_deposit_order);
 
-    // 3b. LIVE ORDER & UPI STATUS CHECK (Enables automatic wallet update while viewing Wallet)
+    // Order Status Check (Auto-Sync)
     CROW_ROUTE(app, "/api/passenger/wallet/recharges/<string>/status").methods(crow::HTTPMethod::Get)([&](const crow::request& req, const std::string& order_id) {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
@@ -352,7 +498,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
             auto r = tx.exec(
-                "SELECT id, user_id, amount_paise, payment_channel, upi_id, gateway_payment_id, status, expires_at < NOW() AS is_expired, verified_at "
+                "SELECT id, user_id, amount_paise, payment_channel, upi_id, gateway_payment_id, status, expires_at < NOW() AS is_expired "
                 "FROM wallet_recharges WHERE gateway_order_id = $1 FOR UPDATE",
                 pqxx::params{order_id}
             );
@@ -381,8 +527,8 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
         }
     });
 
-    // 4. VERIFY PAYMENT SIGNATURE OR RECORD FAILED/CANCELLED GATEWAY OUTCOME
-    CROW_ROUTE(app, "/api/passenger/wallet/recharges/verify").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
+    // Shared Handler: Verify Deposit Signature or Failed/Cancelled
+    auto verify_deposit_order = [&](const crow::request& req) -> crow::response {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
@@ -406,8 +552,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 return riderx::middleware::json_res(403, {{"error", "Order does not belong to current passenger."}});
             }
 
-            std::string cur_status = r[0]["status"].as<std::string>();
-            if (cur_status == "paid") {
+            if (r[0]["status"].as<std::string>() == "paid") {
                 auto lw = riderx::services::lock_and_sync_wallet(tx, claims->user_id);
                 tx.commit();
                 return riderx::middleware::json_res(200, {
@@ -437,7 +582,6 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 return riderx::middleware::json_res(400, {{"error", "Recharge order expired."}, {"status", res.status}});
             }
 
-            // Never trust client status! Cryptographic HMAC-SHA256 verification required.
             std::string signing_secret = !ctx.config.razorpay_key_secret.empty()
                 ? ctx.config.razorpay_key_secret
                 : (ctx.config.payment_mode == "sandbox" ? ctx.config.razorpay_webhook_secret : "");
@@ -467,17 +611,16 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
         } catch (const std::exception& ex) {
             return riderx::middleware::json_res(400, {{"error", std::string("Verification failed: ") + ex.what()}});
         }
-    });
+    };
+    CROW_ROUTE(app, "/api/passenger/wallet/recharges/verify").methods(crow::HTTPMethod::Post)(verify_deposit_order);
+    CROW_ROUTE(app, "/api/wallet/deposit/verify").methods(crow::HTTPMethod::Post)(verify_deposit_order);
 
-    // 4b. SERVER-SIGNED SANDBOX CHECKOUT COMPLETION (Only active in Sandbox Test Mode, never in Live/Production!)
+    // Server-signed Sandbox Checkout Completion (strictly disabled in live/production!)
     CROW_ROUTE(app, "/api/passenger/wallet/recharges/sandbox-complete").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         if (ctx.config.payment_mode != "sandbox") {
-            return riderx::middleware::json_res(403, {
-                {"error", "Sandbox checkout completion is disabled outside sandbox mode."},
-                {"code", "SANDBOX_DISABLED"}
-            });
+            return riderx::middleware::json_res(403, {{"error", "Sandbox checkout is disabled outside sandbox mode."}, {"code", "SANDBOX_DISABLED"}});
         }
         try {
             auto body = nlohmann::json::parse(req.body);
@@ -486,35 +629,27 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             if (outcome != "paid" && outcome != "failed" && outcome != "cancelled") {
                 return riderx::middleware::json_res(400, {{"error", "Outcome must be paid, failed, or cancelled."}});
             }
-
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
             auto r = tx.exec(
-                "SELECT id, user_id, status, expires_at < NOW() AS is_expired "
-                "FROM wallet_recharges WHERE gateway_order_id = $1 FOR UPDATE",
+                "SELECT id, user_id, expires_at < NOW() AS is_expired FROM wallet_recharges WHERE gateway_order_id = $1 FOR UPDATE",
                 pqxx::params{order_id}
             );
             if (r.empty()) return riderx::middleware::json_res(404, {{"error", "Recharge order not found."}});
             if (r[0]["user_id"].as<int>() != claims->user_id && claims->role != "admin") {
-                return riderx::middleware::json_res(403, {{"error", "Order does not belong to current passenger."}});
+                return riderx::middleware::json_res(403, {{"error", "Forbidden"}});
             }
             if (r[0]["is_expired"].as<bool>()) {
                 auto res = riderx::services::settle_recharge_order(tx, order_id, "", "", "expired", "Sandbox order expired");
                 tx.commit();
                 return riderx::middleware::json_res(400, {{"error", "Recharge order expired."}, {"status", res.status}});
             }
-
-            std::string sbx_secret = !ctx.config.razorpay_key_secret.empty()
-                ? ctx.config.razorpay_key_secret
-                : ctx.config.razorpay_webhook_secret;
+            std::string sbx_secret = !ctx.config.razorpay_key_secret.empty() ? ctx.config.razorpay_key_secret : ctx.config.razorpay_webhook_secret;
             std::string sbx_pay_id = "pay_sbx_" + riderx::security::random_hex(6);
             std::string sbx_sig = (outcome == "paid" && !sbx_secret.empty())
                 ? riderx::services::hmac_sha256_hex_str(sbx_secret, order_id + "|" + sbx_pay_id)
                 : "";
-            std::string reason = (outcome == "failed")
-                ? "Simulated payment failure in sandbox checkout"
-                : ((outcome == "cancelled") ? "Cancelled by user in sandbox checkout" : "");
-
+            std::string reason = (outcome == "failed") ? "Simulated payment failure" : ((outcome == "cancelled") ? "Cancelled by user" : "");
             auto res = riderx::services::settle_recharge_order(tx, order_id, sbx_pay_id, sbx_sig, outcome, reason);
             tx.commit();
             return riderx::middleware::json_res(200, {
@@ -529,15 +664,16 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
         }
     });
 
-    // 5. AUTHORITATIVE RAZORPAY WEBHOOK (Webhook HMAC-SHA256 Authenticated, Idempotent Replay Safe)
-    CROW_ROUTE(app, "/api/payments/razorpay/webhook").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
+    // Shared Handler: Payment Webhook (`/api/payments/razorpay/webhook` & `/api/webhooks/payment`)
+    auto handle_payment_webhook = [&](const crow::request& req) -> crow::response {
         if (ctx.config.razorpay_webhook_secret.empty()) {
             return riderx::middleware::json_res(503, {{"error", "Webhook secret not configured."}});
         }
         std::string sig = req.get_header_value("X-Razorpay-Signature");
+        if (sig.empty()) sig = req.get_header_value("X-Webhook-Signature");
         if (!riderx::services::verify_razorpay_webhook_signature(ctx.config.razorpay_webhook_secret, req.body, sig)) {
             riderx::logger::security("razorpay_webhook_bad_sig", {});
-            return riderx::middleware::json_res(401, {{"error", "Invalid Razorpay webhook signature."}});
+            return riderx::middleware::json_res(401, {{"error", "Invalid webhook signature."}});
         }
         try {
             auto body = nlohmann::json::parse(req.body);
@@ -550,29 +686,21 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
 
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
-
             auto r = tx.exec(
                 "SELECT amount_paise, currency FROM wallet_recharges WHERE gateway_order_id = $1 FOR UPDATE",
                 pqxx::params{order_id}
             );
             if (r.empty()) return riderx::middleware::json_res(404, {{"error", "Recharge order not found."}});
-
             if (amount_paise > 0 && amount_paise != r[0]["amount_paise"].as<int64_t>()) {
                 return riderx::middleware::json_res(400, {{"error", "Webhook amount mismatch rejected."}});
             }
             if (currency != r[0]["currency"].as<std::string>()) {
                 return riderx::middleware::json_res(400, {{"error", "Webhook currency mismatch rejected."}});
             }
-
             if (event == "payment.captured" || event == "order.paid") {
                 auto res = riderx::services::settle_recharge_order(tx, order_id, payment_id, sig, "paid", "");
                 tx.commit();
-                return riderx::middleware::json_res(200, {
-                    {"ok", true},
-                    {"already_processed", res.already_processed},
-                    {"status", res.status},
-                    {"balance_paise", res.balance_paise}
-                });
+                return riderx::middleware::json_res(200, {{"ok", true}, {"already_processed", res.already_processed}, {"status", res.status}, {"balance_paise", res.balance_paise}});
             }
             if (event == "payment.failed") {
                 std::string reason = pay_ent.value("error_description", "Gateway reported payment failure");
@@ -585,36 +713,273 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
         } catch (const std::exception& ex) {
             return riderx::middleware::json_res(400, {{"error", std::string("Malformed webhook payload: ") + ex.what()}});
         }
+    };
+    CROW_ROUTE(app, "/api/payments/razorpay/webhook").methods(crow::HTTPMethod::Post)(handle_payment_webhook);
+    CROW_ROUTE(app, "/api/webhooks/payment").methods(crow::HTTPMethod::Post)(handle_payment_webhook);
+
+    // Direct Ride Wallet Checkout Route (`POST /api/wallet/pay`)
+    CROW_ROUTE(app, "/api/wallet/pay").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        if (!ctx.rate_limiter.allow("pay:" + std::to_string(claims->user_id), 25, 60)) {
+            return riderx::middleware::json_res(429, {{"error", "Too many payment requests."}});
+        }
+        try {
+            auto body = nlohmann::json::parse(req.body);
+            int booking_id = body.at("booking_id").get<int>();
+            std::string timing = body.value("payment_timing", "post_ride");
+            std::string idem_key = req.get_header_value("Idempotency-Key");
+            if (idem_key.empty()) idem_key = riderx::validators::trim(body.value("idempotency_key", ""));
+
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            auto res = riderx::services::execute_booking_payment(
+                tx, ctx.config, claims->user_id, claims->role, booking_id, "wallet", timing, "", idem_key
+            );
+            if (!res.ok) return riderx::middleware::json_res(res.http_status, res.body);
+            tx.commit();
+            return riderx::middleware::json_res(res.http_status, res.body);
+        } catch (const std::exception& ex) {
+            return riderx::middleware::json_res(400, {{"error", std::string("Wallet ride payment failed: ") + ex.what()}});
+        }
     });
 
-    // 6. ADMIN FINANCIAL CONTROLS: WALLET LEDGER, RECONCILIATION, CONTROLLED REFUND & AUDITABLE ADJUSTMENT
+    // ======================== MONTHLY & YEARLY TRAVEL EXPENSE TRACKER ========================
+    CROW_ROUTE(app, "/api/wallet/analytics/monthly").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        try {
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            auto now_ym = tx.exec(
+                "SELECT EXTRACT(YEAR FROM NOW() AT TIME ZONE 'Asia/Kolkata')::int AS y, "
+                "EXTRACT(MONTH FROM NOW() AT TIME ZONE 'Asia/Kolkata')::int AS m"
+            );
+            int year = req.url_params.get("year") ? std::atoi(req.url_params.get("year")) : now_ym[0]["y"].as<int>();
+            int month = req.url_params.get("month") ? std::atoi(req.url_params.get("month")) : now_ym[0]["m"].as<int>();
+            std::optional<int> cmp_y = req.url_params.get("compare_year") ? std::optional<int>(std::atoi(req.url_params.get("compare_year"))) : std::nullopt;
+            std::optional<int> cmp_m = req.url_params.get("compare_month") ? std::optional<int>(std::atoi(req.url_params.get("compare_month"))) : std::nullopt;
+
+            auto data = riderx::services::compute_monthly_tracker(tx, claims->user_id, year, month, cmp_y, cmp_m);
+            tx.commit();
+            return riderx::middleware::json_res(200, data);
+        } catch (...) {
+            return riderx::middleware::json_res(500, {{"error", "Could not compute monthly expense analytics."}});
+        }
+    });
+
+    CROW_ROUTE(app, "/api/wallet/analytics/yearly").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        try {
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            auto now_y = tx.exec("SELECT EXTRACT(YEAR FROM NOW() AT TIME ZONE 'Asia/Kolkata')::int AS y");
+            int year = req.url_params.get("year") ? std::atoi(req.url_params.get("year")) : now_y[0]["y"].as<int>();
+            auto data = riderx::services::compute_yearly_tracker(tx, claims->user_id, year);
+            tx.commit();
+            return riderx::middleware::json_res(200, data);
+        } catch (...) {
+            return riderx::middleware::json_res(500, {{"error", "Could not compute yearly expenditure."}});
+        }
+    });
+
+    CROW_ROUTE(app, "/api/wallet/reports/monthly").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        try {
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            auto now_ym = tx.exec(
+                "SELECT EXTRACT(YEAR FROM NOW() AT TIME ZONE 'Asia/Kolkata')::int AS y, "
+                "EXTRACT(MONTH FROM NOW() AT TIME ZONE 'Asia/Kolkata')::int AS m"
+            );
+            int year = req.url_params.get("year") ? std::atoi(req.url_params.get("year")) : now_ym[0]["y"].as<int>();
+            int month = req.url_params.get("month") ? std::atoi(req.url_params.get("month")) : now_ym[0]["m"].as<int>();
+            std::string fmt = req.url_params.get("format") ? riderx::validators::to_lower(req.url_params.get("format")) : "csv";
+
+            auto data = riderx::services::compute_monthly_tracker(tx, claims->user_id, year, month);
+            tx.commit();
+
+            if (fmt == "json") {
+                return riderx::middleware::json_res(200, data);
+            }
+            std::string csv = riderx::services::format_monthly_report_csv(data);
+            crow::response res(200, csv);
+            res.set_header("Content-Type", "text/csv; charset=utf-8");
+            std::string fname = "riderx-expense-" + std::to_string(year) + "-" + (month < 10 ? "0" : "") + std::to_string(month) + ".csv";
+            res.set_header("Content-Disposition", "attachment; filename=\"" + fname + "\"");
+            return res;
+        } catch (...) {
+            return riderx::middleware::json_res(500, {{"error", "Could not export monthly report."}});
+        }
+    });
+
+    // ======================== PROMOTIONAL CAMPAIGNS & WITHDRAWAL ASSESSMENT ========================
+    CROW_ROUTE(app, "/api/wallet/promos").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        auto lease = ctx.pool->acquire();
+        pqxx::work tx(lease.get());
+        auto camps = tx.exec(
+            "SELECT c.id, c.code, c.title, c.reward_type, c.amount_paise, c.valid_days, c.eligibility_note, "
+            "c.max_uses, c.used_count, COALESCE(c.expires_at::text, '') AS exp, "
+            "(EXISTS (SELECT 1 FROM promo_redemptions r WHERE r.campaign_id = c.id AND r.user_id = $1)) AS redeemed "
+            "FROM promo_campaigns c WHERE c.is_active = TRUE AND (c.expires_at IS NULL OR c.expires_at > NOW()) "
+            "ORDER BY c.id DESC",
+            pqxx::params{claims->user_id}
+        );
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& c : camps) {
+            arr.push_back({
+                {"id", c["id"].as<int>()},
+                {"code", c["code"].as<std::string>()},
+                {"title", c["title"].as<std::string>()},
+                {"reward_type", c["reward_type"].as<std::string>()},
+                {"amount_inr", riderx::services::paise_to_inr(c["amount_paise"].as<int64_t>())},
+                {"valid_days", c["valid_days"].as<int>()},
+                {"eligibility_note", c["eligibility_note"].as<std::string>()},
+                {"redeemed", c["redeemed"].as<bool>()},
+                {"expires_at", c["exp"].as<std::string>()}
+            });
+        }
+        tx.commit();
+        return riderx::middleware::json_res(200, {{"campaigns", arr}});
+    });
+
+    CROW_ROUTE(app, "/api/wallet/promos/claim").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        if (!ctx.rate_limiter.allow("promo_claim:" + std::to_string(claims->user_id), 10, 60)) {
+            return riderx::middleware::json_res(429, {{"error", "Too many promo claim attempts."}});
+        }
+        try {
+            auto body = nlohmann::json::parse(req.body);
+            std::string code = riderx::validators::trim(body.at("code").get<std::string>());
+            for (char& ch : code) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            auto c = tx.exec(
+                "SELECT id, title, reward_type, amount_paise, valid_days, max_uses, used_count, "
+                "is_active, (expires_at IS NOT NULL AND expires_at <= NOW()) AS is_expired "
+                "FROM promo_campaigns WHERE UPPER(code) = $1 FOR UPDATE",
+                pqxx::params{code}
+            );
+            if (c.empty() || !c[0]["is_active"].as<bool>() || c[0]["is_expired"].as<bool>()) {
+                return riderx::middleware::json_res(404, {{"error", "Promo campaign code is invalid or expired."}});
+            }
+            int cid = c[0]["id"].as<int>();
+            if (c[0]["used_count"].as<int>() >= c[0]["max_uses"].as<int>()) {
+                return riderx::middleware::json_res(400, {{"error", "Promo campaign redemption limit reached."}});
+            }
+            auto prev = tx.exec("SELECT id FROM promo_redemptions WHERE campaign_id = $1 AND user_id = $2", pqxx::params{cid, claims->user_id});
+            if (!prev.empty()) {
+                return riderx::middleware::json_res(409, {{"error", "Promo campaign already claimed for this account."}, {"code", "DUPLICATE_PROMO_CLAIM"}});
+            }
+
+            if (c[0]["reward_type"].as<std::string>() == "FIRST_RIDE") {
+                auto rides = tx.exec(
+                    "SELECT COUNT(*) AS cnt FROM bookings b JOIN passengers p ON p.id = b.passenger_id "
+                    "WHERE p.user_id = $1 AND b.status IN ('RIDE_COMPLETED','PAYMENT_COMPLETED')",
+                    pqxx::params{claims->user_id}
+                );
+                if (rides[0]["cnt"].as<int>() < 1) {
+                    return riderx::middleware::json_res(400, {{"error", "Complete at least 1 ride to unlock this FIRST_RIDE reward."}});
+                }
+            }
+
+            int64_t amt_p = c[0]["amount_paise"].as<int64_t>();
+            int days = c[0]["valid_days"].as<int>();
+            auto pr = riderx::services::credit_promo_paise(
+                tx, claims->user_id, amt_p, days,
+                "Promo Campaign (" + code + "): " + c[0]["title"].as<std::string>(),
+                "promo:" + std::to_string(cid) + ":" + std::to_string(claims->user_id)
+            );
+            if (!pr.ok) return riderx::middleware::json_res(400, {{"error", pr.error}});
+
+            tx.exec(
+                "INSERT INTO promo_redemptions (campaign_id, user_id, wallet_tx_id, amount_paise) VALUES ($1,$2,$3,$4)",
+                pqxx::params{cid, claims->user_id, pr.tx_id, amt_p}
+            );
+            tx.exec("UPDATE promo_campaigns SET used_count = used_count + 1 WHERE id = $1", pqxx::params{cid});
+            tx.commit();
+            return riderx::middleware::json_res(200, {
+                {"ok", true},
+                {"promo_balance_paise", pr.promo_balance_paise},
+                {"promo_balance", riderx::services::paise_to_inr(pr.promo_balance_paise)},
+                {"credited_inr", riderx::services::paise_to_inr(amt_p)}
+            });
+        } catch (const std::exception& ex) {
+            return riderx::middleware::json_res(400, {{"error", std::string("Promo claim failed: ") + ex.what()}});
+        }
+    });
+
+    CROW_ROUTE(app, "/api/wallet/withdrawals").methods(crow::HTTPMethod::Get, crow::HTTPMethod::Post)([&](const crow::request& req) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        if (!ctx.config.withdrawals_enabled) {
+            return riderx::middleware::json_res(403, {
+                {"enabled", false},
+                {"code", "WITHDRAWALS_DISABLED_REGULATORY"},
+                {"error", "Customer wallet withdrawals are disabled under RBI PPI compliance and Razorpay Standard Checkout constraints."},
+                {"assessment", {
+                    {"provider_capability", "Razorpay Standard Checkout supports inbound collection only; outbound bank payouts require RazorpayX Payouts + full PPI/KYC onboarding."},
+                    {"regulatory_rule", "Closed/semi-closed wallet cash-out requires explicit KYC bank verification and RBI PPI authorization."}
+                }}
+            });
+        }
+        return riderx::middleware::json_res(501, {{"error", "Controlled payout adapter not yet attached."}});
+    });
+
+    // ======================== ADMIN FINANCIAL CONTROLS ========================
     CROW_ROUTE(app, "/api/admin/wallet/transactions").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
         auto auth = riderx::middleware::authorize_admin(ctx, req, "payments:monitor");
         if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
         try {
+            std::string search = req.url_params.get("search") ? riderx::validators::to_lower(riderx::validators::trim(req.url_params.get("search"))) : "";
+            std::string cat = req.url_params.get("category") ? riderx::validators::to_lower(req.url_params.get("category")) : "all";
+            std::string st = req.url_params.get("status") ? riderx::validators::to_lower(req.url_params.get("status")) : "all";
+
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
             auto txs = tx.exec(
-                "SELECT wt.id, wt.tx_type, wt.category, wt.balance_bucket, wt.status, wt.amount_paise, "
+                "SELECT wt.id, wt.tx_type, wt.category, wt.balance_bucket, wt.payment_method, wt.status, wt.amount_paise, "
                 "wt.balance_after_paise, wt.description, wt.gateway_ref, wt.created_at, "
                 "u.id AS user_id, u.full_name AS user_name, u.email AS user_email, COALESCE(b.booking_code, '') AS booking_code "
                 "FROM wallet_transactions wt "
                 "JOIN wallets w ON w.id = wt.wallet_id "
                 "JOIN users u ON u.id = w.user_id "
                 "LEFT JOIN bookings b ON b.id = wt.booking_id "
-                "ORDER BY wt.created_at DESC, wt.id DESC LIMIT 120"
+                "ORDER BY wt.created_at DESC, wt.id DESC LIMIT 200"
             );
             nlohmann::json arr = nlohmann::json::array();
             for (const auto& t : txs) {
+                std::string tcat = t["category"].as<std::string>();
+                std::string tst = t["status"].as<std::string>();
+                if (cat != "all" && tcat != cat) continue;
+                if (st != "all" && tst != st) continue;
+
+                std::string uname = riderx::validators::to_lower(t["user_name"].as<std::string>());
+                std::string uemail = riderx::validators::to_lower(t["user_email"].as<std::string>());
+                std::string gref = riderx::validators::to_lower(t["gateway_ref"].as<std::string>());
+                std::string txstr = "tx-" + std::to_string(t["id"].as<int>());
+                std::string uidstr = std::to_string(t["user_id"].as<int>());
+                if (!search.empty() && uname.find(search) == std::string::npos &&
+                    uemail.find(search) == std::string::npos && gref.find(search) == std::string::npos &&
+                    txstr.find(search) == std::string::npos && uidstr != search) {
+                    continue;
+                }
                 arr.push_back({
                     {"id", t["id"].as<int>()},
                     {"user_id", t["user_id"].as<int>()},
                     {"user_name", t["user_name"].as<std::string>()},
                     {"user_email", t["user_email"].as<std::string>()},
                     {"tx_type", t["tx_type"].as<std::string>()},
-                    {"category", t["category"].as<std::string>()},
+                    {"category", tcat},
                     {"balance_bucket", t["balance_bucket"].as<std::string>()},
-                    {"status", t["status"].as<std::string>()},
+                    {"payment_method", t["payment_method"].as<std::string>()},
+                    {"status", tst},
                     {"amount", riderx::services::paise_to_inr(t["amount_paise"].as<int64_t>())},
                     {"amount_paise", t["amount_paise"].as<int64_t>()},
                     {"balance_after", riderx::services::paise_to_inr(t["balance_after_paise"].as<int64_t>())},
@@ -631,6 +996,64 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
         }
     });
 
+    CROW_ROUTE(app, "/api/admin/promos").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "payments:monitor");
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
+        auto lease = ctx.pool->acquire();
+        pqxx::work tx(lease.get());
+        auto rows = tx.exec("SELECT id, code, title, reward_type, amount_paise, valid_days, max_uses, used_count, is_active, created_at FROM promo_campaigns ORDER BY id DESC");
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& r : rows) {
+            arr.push_back({
+                {"id", r["id"].as<int>()},
+                {"code", r["code"].as<std::string>()},
+                {"title", r["title"].as<std::string>()},
+                {"reward_type", r["reward_type"].as<std::string>()},
+                {"amount_inr", riderx::services::paise_to_inr(r["amount_paise"].as<int64_t>())},
+                {"valid_days", r["valid_days"].as<int>()},
+                {"max_uses", r["max_uses"].as<int>()},
+                {"used_count", r["used_count"].as<int>()},
+                {"is_active", r["is_active"].as<bool>()},
+                {"created_at", r["created_at"].as<std::string>()}
+            });
+        }
+        tx.commit();
+        return riderx::middleware::json_res(200, {{"campaigns", arr}});
+    });
+
+    CROW_ROUTE(app, "/api/admin/promos").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "finance:sensitive", 300);
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
+        try {
+            auto body = nlohmann::json::parse(req.body);
+            std::string code = riderx::validators::trim(body.at("code").get<std::string>());
+            for (char& ch : code) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            std::string title = riderx::validators::trim(body.at("title").get<std::string>());
+            std::string rtype = body.value("reward_type", "CAMPAIGN");
+            int64_t amt_p = riderx::services::inr_to_paise(body.at("amount").get<double>());
+            int days = body.value("valid_days", 30);
+            int max_uses = body.value("max_uses", 500);
+            std::string note = riderx::validators::trim(body.value("eligibility_note", ""));
+
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            auto ins = tx.exec(
+                "INSERT INTO promo_campaigns (code, title, reward_type, amount_paise, valid_days, max_uses, eligibility_note, created_by_user_id) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+                pqxx::params{code, title, rtype, amt_p, days, max_uses, note, auth.admin->user_id}
+            );
+            riderx::middleware::record_admin_audit(
+                tx, auth.admin->user_id, auth.admin->email, auth.admin->admin_role,
+                "PROMO_CAMPAIGN_CREATED", "promo_campaign", code,
+                {{"amount_paise", amt_p}, {"reward_type", rtype}}, riderx::middleware::client_ip(req)
+            );
+            tx.commit();
+            return riderx::middleware::json_res(201, {{"id", ins[0]["id"].as<int>()}, {"code", code}});
+        } catch (const std::exception& ex) {
+            return riderx::middleware::json_res(400, {{"error", std::string("Could not create promo campaign: ") + ex.what()}});
+        }
+    });
+
     CROW_ROUTE(app, "/api/admin/wallet/reconcile").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
         auto auth = riderx::middleware::authorize_admin(ctx, req, "payments:monitor");
         if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
@@ -643,11 +1066,8 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 "  WHEN wt.status='completed' AND wt.balance_bucket='cash' AND wt.tx_type IN ('credit','topup','refund') THEN wt.amount_paise "
                 "  WHEN wt.status='completed' AND wt.balance_bucket='cash' AND wt.tx_type='debit' THEN -wt.amount_paise "
                 "  ELSE 0 END), 0) AS ledger_net_paise "
-                "FROM wallets w "
-                "JOIN users u ON u.id = w.user_id "
-                "LEFT JOIN wallet_transactions wt ON wt.wallet_id = w.id "
-                "GROUP BY w.id, w.user_id, u.email, w.balance_paise "
-                "ORDER BY w.id ASC"
+                "FROM wallets w JOIN users u ON u.id = w.user_id LEFT JOIN wallet_transactions wt ON wt.wallet_id = w.id "
+                "GROUP BY w.id, w.user_id, u.email, w.balance_paise ORDER BY w.id ASC"
             );
             nlohmann::json discrepancies = nlohmann::json::array();
             int checked = 0;
@@ -666,17 +1086,10 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                     });
                 }
             }
-
-            auto gw_summary = tx.exec(
-                "SELECT status, COUNT(*) AS cnt, COALESCE(SUM(amount_paise), 0) AS total_paise "
-                "FROM wallet_recharges GROUP BY status"
-            );
+            auto gw_summary = tx.exec("SELECT status, COUNT(*) AS cnt, COALESCE(SUM(amount_paise), 0) AS total_paise FROM wallet_recharges GROUP BY status");
             nlohmann::json gw_obj = nlohmann::json::object();
             for (const auto& g : gw_summary) {
-                gw_obj[g["status"].as<std::string>()] = {
-                    {"count", g["cnt"].as<int>()},
-                    {"total_inr", riderx::services::paise_to_inr(g["total_paise"].as<int64_t>())}
-                };
+                gw_obj[g["status"].as<std::string>()] = {{"count", g["cnt"].as<int>()}, {"total_inr", riderx::services::paise_to_inr(g["total_paise"].as<int64_t>())}};
             }
             tx.commit();
             return riderx::middleware::json_res(200, {
@@ -700,17 +1113,12 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             std::string direction = riderx::validators::to_lower(body.value("direction", "credit"));
             std::string bucket = riderx::validators::to_lower(body.value("bucket", "cash"));
             std::string reason = riderx::validators::trim(body.at("reason").get<std::string>());
-            if (reason.size() < 5) {
-                return riderx::middleware::json_res(400, {{"error", "Audit reason (at least 5 characters) is mandatory."}});
-            }
+            if (reason.size() < 5) return riderx::middleware::json_res(400, {{"error", "Audit reason (at least 5 characters) is mandatory."}});
             int64_t amt_paise = riderx::services::inr_to_paise(amount_inr);
-            if (amt_paise <= 0 || amt_paise > 5000000) {
-                return riderx::middleware::json_res(400, {{"error", "Adjustment amount must be between INR 0.01 and INR 50,000."}});
-            }
+            if (amt_paise <= 0 || amt_paise > 5000000) return riderx::middleware::json_res(400, {{"error", "Adjustment amount must be between INR 0.01 and INR 50,000."}});
 
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
-
             riderx::services::LedgerWriteResult res;
             std::string desc = "Admin " + bucket + " " + direction + ": " + reason;
             if (bucket == "promo") {
@@ -724,7 +1132,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             } else {
                 res = riderx::services::credit_wallet_cash_paise(
                     tx, target_user_id, amt_paise, "credit", "admin_adjustment", desc, "", std::nullopt, std::nullopt, std::nullopt, std::nullopt, "",
-                    {{"admin_user_id", auth.admin->user_id}, {"reason", reason}}
+                    {{"admin_user_id", auth.admin->user_id}, {"reason", reason}}, "system"
                 );
             }
             if (!res.ok) return riderx::middleware::json_res(400, {{"error", res.error}});
@@ -737,12 +1145,9 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             );
             tx.commit();
             return riderx::middleware::json_res(200, {
-                {"ok", true},
-                {"tx_id", res.tx_id},
-                {"balance", riderx::services::paise_to_inr(res.balance_paise)},
-                {"balance_paise", res.balance_paise},
-                {"promo_balance", riderx::services::paise_to_inr(res.promo_balance_paise)},
-                {"promo_balance_paise", res.promo_balance_paise}
+                {"ok", true}, {"tx_id", res.tx_id},
+                {"balance", riderx::services::paise_to_inr(res.balance_paise)}, {"balance_paise", res.balance_paise},
+                {"promo_balance", riderx::services::paise_to_inr(res.promo_balance_paise)}, {"promo_balance_paise", res.promo_balance_paise}
             });
         } catch (const std::exception& ex) {
             return riderx::middleware::json_res(400, {{"error", std::string("Adjustment failed: ") + ex.what()}});
@@ -755,51 +1160,39 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
         try {
             auto body = req.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(req.body);
             std::string reason = riderx::validators::trim(body.value("reason", "Approved admin dispute refund"));
-            if (reason.size() < 5) {
-                return riderx::middleware::json_res(400, {{"error", "Refund reason (at least 5 characters) required."}});
-            }
+            if (reason.size() < 5) return riderx::middleware::json_res(400, {{"error", "Refund reason (at least 5 characters) required."}});
 
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
-
             auto cur = tx.exec(
-                "SELECT b.id, b.booking_code, b.payment_status, pu.id AS passenger_user_id "
-                "FROM bookings b JOIN passengers p ON p.id = b.passenger_id JOIN users pu ON pu.id = p.user_id "
-                "WHERE b.id = $1 FOR UPDATE",
+                "SELECT b.id, b.booking_code, pu.id AS passenger_user_id "
+                "FROM bookings b JOIN passengers p ON p.id = b.passenger_id JOIN users pu ON pu.id = p.user_id WHERE b.id = $1 FOR UPDATE",
                 pqxx::params{booking_id}
             );
             if (cur.empty()) return riderx::middleware::json_res(404, {{"error", "Booking not found."}});
 
-            auto existing_ref = tx.exec("SELECT id, amount_paise, status FROM refunds WHERE booking_id = $1", pqxx::params{booking_id});
+            auto existing_ref = tx.exec("SELECT id FROM refunds WHERE booking_id = $1", pqxx::params{booking_id});
             if (!existing_ref.empty()) {
-                return riderx::middleware::json_res(409, {
-                    {"error", "A refund has already been processed for this booking (duplicate prevented)."},
-                    {"code", "DUPLICATE_REFUND_PREVENTED"}
-                });
+                return riderx::middleware::json_res(409, {{"error", "Refund already processed for this booking."}, {"code", "DUPLICATE_REFUND_PREVENTED"}});
             }
 
             auto pay = tx.exec(
-                "SELECT id, amount_paise, cash_applied_paise, amount FROM payments WHERE booking_id = $1 AND status = 'completed' FOR UPDATE",
+                "SELECT id, method, amount_paise, cash_applied_paise, amount FROM payments WHERE booking_id = $1 AND status = 'completed' FOR UPDATE",
                 pqxx::params{booking_id}
             );
-            if (pay.empty()) {
-                return riderx::middleware::json_res(400, {{"error", "No completed payment found to refund for this booking."}});
-            }
+            if (pay.empty()) return riderx::middleware::json_res(400, {{"error", "No completed payment found to refund."}});
 
             int pay_id = pay[0]["id"].as<int>();
             int pas_uid = cur[0]["passenger_user_id"].as<int>();
             std::string bcode = cur[0]["booking_code"].as<std::string>();
             int64_t refund_paise = pay[0]["cash_applied_paise"].as<int64_t>() > 0
                 ? pay[0]["cash_applied_paise"].as<int64_t>()
-                : pay[0]["amount_paise"].as<int64_t>();
-            if (refund_paise <= 0) {
-                refund_paise = riderx::services::inr_to_paise(pay[0]["amount"].as<double>());
-            }
+                : (pay[0]["amount_paise"].as<int64_t>() > 0 ? pay[0]["amount_paise"].as<int64_t>() : riderx::services::inr_to_paise(pay[0]["amount"].as<double>()));
 
             auto lw = riderx::services::lock_and_sync_wallet(tx, pas_uid);
             auto ref_ins = tx.exec(
-                "INSERT INTO refunds (booking_id, payment_id, wallet_id, amount_paise, policy_applied, status, reason, initiated_by_user_id, completed_at) "
-                "VALUES ($1, $2, $3, $4, 'ADMIN_OVERRIDE_REFUND', 'completed', $5, $6, NOW()) RETURNING id",
+                "INSERT INTO refunds (booking_id, payment_id, wallet_id, amount_paise, policy_applied, status, refund_route, reason, initiated_by_user_id, completed_at) "
+                "VALUES ($1, $2, $3, $4, 'ADMIN_OVERRIDE_REFUND', 'SUCCESSFUL', 'wallet', $5, $6, NOW()) RETURNING id",
                 pqxx::params{booking_id, pay_id, lw.wallet_id, refund_paise, reason, auth.admin->user_id}
             );
             int ref_id = ref_ins[0]["id"].as<int>();
@@ -808,13 +1201,19 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 tx, pas_uid, refund_paise, "refund", "refund",
                 "Admin Approved Refund (" + bcode + "): " + reason,
                 "REF-" + bcode, booking_id, pay_id, std::nullopt, ref_id,
-                "refund:booking:" + std::to_string(booking_id)
+                "refund:booking:" + std::to_string(booking_id),
+                nlohmann::json::object(), "wallet"
             );
             if (!wres.ok) return riderx::middleware::json_res(400, {{"error", wres.error}});
 
             tx.exec("UPDATE payments SET status = 'refunded' WHERE id = $1", pqxx::params{pay_id});
             tx.exec("UPDATE bookings SET payment_status = 'refunded', updated_at = NOW() WHERE id = $1", pqxx::params{booking_id});
 
+            riderx::repositories::create_notification(
+                tx, pas_uid, booking_id, "ADMIN_REFUND_CREDITED",
+                "Refund Credited: " + bcode,
+                "Admin approved refund for booking " + bcode + " has been added to your Wallet."
+            );
             riderx::middleware::record_admin_audit(
                 tx, auth.admin->user_id, auth.admin->email, auth.admin->admin_role,
                 "ADMIN_REFUND_ISSUED", "booking", std::to_string(booking_id),
@@ -822,12 +1221,9 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 riderx::middleware::client_ip(req)
             );
             tx.commit();
-
             return riderx::middleware::json_res(200, {
-                {"ok", true},
-                {"refund_id", ref_id},
-                {"refund_paise", refund_paise},
-                {"refund_inr", riderx::services::paise_to_inr(refund_paise)},
+                {"ok", true}, {"refund_id", ref_id},
+                {"refund_paise", refund_paise}, {"refund_inr", riderx::services::paise_to_inr(refund_paise)},
                 {"wallet_balance_paise", wres.balance_paise}
             });
         } catch (const std::exception& ex) {

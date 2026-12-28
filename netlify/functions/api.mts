@@ -1075,7 +1075,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       password_hash: hashPassword(password),
       role,
       avatar_color: colors[userId % colors.length],
-      wallet_balance: 2500,
+      wallet_balance: 0,
       is_active: true,
       created_at: new Date().toISOString(),
     };
@@ -1569,8 +1569,12 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       if (payMethod === 'wallet') {
         const balPaise = Math.round(currentUser.wallet_balance * 100);
         if (balPaise < amtPaise) {
+          const sf = amtPaise - balPaise;
           return json(400, {
-            error: `Insufficient wallet balance (INR ${(balPaise / 100).toFixed(2)}). Top-up required on authoritative C++ + Razorpay backend.`,
+            code: 'INSUFFICIENT_WALLET_BALANCE',
+            shortfall_paise: sf,
+            shortfall_inr: sf / 100,
+            error: `Insufficient wallet balance (INR ${(balPaise / 100).toFixed(2)}, Shortfall: INR ${(sf / 100).toFixed(2)}). Top-up via UPI first.`,
           });
         }
         const nextPaise = balPaise - amtPaise;
@@ -1906,27 +1910,49 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     return json(200, { updated: true });
   }
 
-  if (method === 'GET' && path === '/passenger/wallet') {
+  if (method === 'GET' && (path === '/passenger/wallet' || path === '/wallet' || path === '/wallet/transactions')) {
     const typeFilter = url.searchParams.get('type') || 'all';
     const statusFilter = url.searchParams.get('status') || 'all';
+    const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 25)));
     const allUserTx = (db.wallet_txs || []).filter((tx) => tx.user_id === currentUser.id);
     const filtered = allUserTx.filter((tx) => {
       if (statusFilter !== 'all' && tx.status !== statusFilter) return false;
       if (typeFilter === 'credit') return ['credit', 'topup', 'refund'].includes(tx.tx_type);
       if (typeFilter === 'debit') return tx.tx_type === 'debit';
-      if (typeFilter === 'recharge' || typeFilter === 'topup') return tx.category === 'recharge';
+      if (typeFilter === 'deposit' || typeFilter === 'recharge' || typeFilter === 'topup') return ['deposit', 'recharge'].includes(tx.category);
       if (typeFilter === 'ride_payment') return tx.category === 'ride_payment';
       if (typeFilter === 'refund') return tx.category === 'refund';
+      if (typeFilter === 'promo_credit') return tx.balance_bucket === 'promo';
       return true;
     });
+    const paged = filtered.slice((page - 1) * limit, page * limit);
+    const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
     const added = allUserTx
-      .filter((t) => t.status === 'completed' && t.category === 'recharge')
+      .filter((t) => t.status === 'completed' && ['deposit', 'recharge'].includes(t.category))
       .reduce((s, t) => s + t.amount, 0);
     const spent = allUserTx
       .filter((t) => t.status === 'completed' && t.category === 'ride_payment')
       .reduce((s, t) => s + t.amount, 0);
     const refunded = allUserTx
       .filter((t) => t.status === 'completed' && t.category === 'refund')
+      .reduce((s, t) => s + t.amount, 0);
+
+    const nowIst = new Date(Date.now() + 19800000);
+    const curY = nowIst.getUTCFullYear();
+    const curM = nowIst.getUTCMonth() + 1;
+    const paidThisMonth = db.payments.filter((p) => {
+      if (p.passenger_id !== currentUser.id || (p.status !== 'paid' && p.status !== 'refunded')) return false;
+      const d = new Date(Date.parse(p.paid_at) + 19800000);
+      return d.getUTCFullYear() === curY && d.getUTCMonth() + 1 === curM;
+    });
+    const grossM = paidThisMonth.reduce((s, p) => s + p.amount, 0);
+    const refM = allUserTx
+      .filter((t) => {
+        if (t.status !== 'completed' || t.category !== 'refund') return false;
+        const d = new Date(Date.parse(t.created_at) + 19800000);
+        return d.getUTCFullYear() === curY && d.getUTCMonth() + 1 === curM;
+      })
       .reduce((s, t) => s + t.amount, 0);
 
     const userRecharges = (db.recharges || []).filter((r) => r.user_id === currentUser.id).slice(0, 15);
@@ -1949,17 +1975,343 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         total_refunded_paise: Math.round(refunded * 100),
         pending_recharges_count: pendingCount,
       },
+      monthly_spend: {
+        gross_ride_payments_inr: grossM,
+        refunds_received_inr: refM,
+        net_expenditure_inr: Math.max(0, grossM - refM),
+        completed_rides: paidThisMonth.length,
+        average_per_ride_inr: paidThisMonth.length ? Math.round((grossM / paidThisMonth.length) * 100) / 100 : 0,
+      },
+      monthly_period: { year: curY, month: curM, label: nowIst.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }), timezone: 'Asia/Kolkata' },
+      pagination: { page, limit, total: filtered.length, total_pages: totalPages },
       gateway: {
         provider: gwMode === 'live' ? 'razorpay' : 'razorpay_sandbox',
         mode: gwMode,
         configured: true,
         checkout_key_id: process.env.RIDERX_RAZORPAY_KEY_ID || '',
         webhook_enabled: true,
+        withdrawals_enabled: false,
         presets_inr: [100, 500, 1000, 2000],
       },
-      transactions: filtered,
+      transactions: paged,
       recharges: userRecharges,
     });
+  }
+
+  if (method === 'GET' && path === '/wallet/balance') {
+    return json(200, {
+      user_id: currentUser.id,
+      balance: currentUser.wallet_balance,
+      balance_paise: Math.round(currentUser.wallet_balance * 100),
+      promo_balance: 0,
+      promo_balance_paise: 0,
+      currency: 'INR',
+    });
+  }
+
+  const singleTxMatch = path.match(/^\/wallet\/transactions\/(\d+)(\/receipt)?$/);
+  if (method === 'GET' && singleTxMatch) {
+    const tid = Number(singleTxMatch[1]);
+    const isReceipt = Boolean(singleTxMatch[2]);
+    const tx = (db.wallet_txs || []).find((t) => t.id === tid);
+    if (!tx) return json(404, { error: 'Transaction not found.' });
+    if (tx.user_id !== currentUser.id && currentUser.role !== 'admin') {
+      return json(403, { error: 'Forbidden' });
+    }
+    if (isReceipt) {
+      const text = [
+        'RIDER X WALLET RECEIPT',
+        `Receipt ID: TX-${tx.id}`,
+        `Date: ${tx.created_at}`,
+        `Category: ${tx.category}`,
+        `Amount (INR): ${tx.amount.toFixed(2)}`,
+        `Balance After (INR): ${tx.balance_after.toFixed(2)}`,
+        `Status: ${tx.status}`,
+        `Reference: ${tx.gateway_ref || 'N/A'}`,
+        `Description: ${tx.description}`,
+      ].join('\n');
+      return new Response(text, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Disposition': `attachment; filename="riderx-receipt-TX-${tx.id}.txt"`,
+        },
+      });
+    }
+    return json(200, { transaction: tx });
+  }
+
+  if (method === 'GET' && (path === '/wallet/analytics/monthly' || path === '/wallet/reports/monthly')) {
+    const nowIst = new Date(Date.now() + 19800000);
+    const year = Number(url.searchParams.get('year') || nowIst.getUTCFullYear());
+    const month = Number(url.searchParams.get('month') || nowIst.getUTCMonth() + 1);
+    const fmt = (url.searchParams.get('format') || 'json').toLowerCase();
+
+    const calcFor = (y: number, m: number) => {
+      const pays = db.payments.filter((p) => {
+        if (p.passenger_id !== currentUser.id || (p.status !== 'paid' && p.status !== 'refunded')) return false;
+        const d = new Date(Date.parse(p.paid_at) + 19800000);
+        return d.getUTCFullYear() === y && d.getUTCMonth() + 1 === m;
+      });
+      const refs = (db.wallet_txs || []).filter((t) => {
+        if (t.user_id !== currentUser.id || t.status !== 'completed' || t.category !== 'refund') return false;
+        const d = new Date(Date.parse(t.created_at) + 19800000);
+        return d.getUTCFullYear() === y && d.getUTCMonth() + 1 === m;
+      });
+      const gross = pays.reduce((s, p) => s + p.amount, 0);
+      const refAmt = refs.reduce((s, r) => s + r.amount, 0);
+      return { pays, gross, refAmt, net: Math.max(0, gross - refAmt) };
+    };
+
+    const cur = calcFor(year, month);
+    const prevY = month <= 1 ? year - 1 : year;
+    const prevM = month <= 1 ? 12 : month - 1;
+    const prev = calcFor(prevY, prevM);
+    const delta = cur.net - prev.net;
+    const deltaPct = prev.net > 0 ? Math.round((delta * 1000) / prev.net) / 10 : 0;
+
+    const wkMap = new Map<number, { week: number; label: string; rides: number; spent_inr: number }>();
+    const dayMap = new Map<string, { date: string; rides: number; spent_inr: number }>();
+    const pmMap = new Map<string, { method: string; rides: number; total_inr: number }>();
+    cur.pays.forEach((p) => {
+      const d = new Date(Date.parse(p.paid_at) + 19800000);
+      const wk = Math.min(5, Math.floor((d.getUTCDate() - 1) / 7) + 1);
+      const wCur = wkMap.get(wk) || { week: wk, label: `Week ${wk}`, rides: 0, spent_inr: 0 };
+      wCur.rides += 1;
+      wCur.spent_inr += p.amount;
+      wkMap.set(wk, wCur);
+
+      const dayKey = d.toISOString().slice(0, 10);
+      const dCur = dayMap.get(dayKey) || { date: dayKey, rides: 0, spent_inr: 0 };
+      dCur.rides += 1;
+      dCur.spent_inr += p.amount;
+      dayMap.set(dayKey, dCur);
+
+      const pmCur = pmMap.get(p.method) || { method: p.method, rides: 0, total_inr: 0 };
+      pmCur.rides += 1;
+      pmCur.total_inr += p.amount;
+      pmMap.set(p.method, pmCur);
+    });
+
+    const trends = [];
+    for (let i = 5; i >= 0; i--) {
+      let ty = year;
+      let tm = month - i;
+      while (tm <= 0) {
+        tm += 12;
+        ty -= 1;
+      }
+      const dStat = calcFor(ty, tm);
+      const lbl = new Date(Date.UTC(ty, tm - 1, 1)).toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+      trends.push({
+        year: ty,
+        month: tm,
+        label: lbl,
+        rides: dStat.pays.length,
+        gross_inr: dStat.gross,
+        refunds_inr: dStat.refAmt,
+        net_inr: dStat.net,
+      });
+    }
+
+    const label = new Date(Date.UTC(year, month - 1, 1)).toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+    const items = cur.pays.map((p) => {
+      const ride = db.rides.find((r) => r.id === p.ride_id);
+      return {
+        payment_id: p.id,
+        booking_id: p.ride_id,
+        booking_code: p.booking_code,
+        corridor: ride ? `${ride.pickup_name} -> ${ride.drop_name}` : p.booking_code,
+        method: p.method,
+        status: p.status,
+        amount_inr: p.amount,
+        refund_inr: p.status === 'refunded' ? p.amount : 0,
+        transaction_ref: p.transaction_ref,
+        settled_at: p.paid_at,
+      };
+    });
+
+    const payload = {
+      period: { year, month, label, timezone: 'Asia/Kolkata' },
+      summary: {
+        gross_ride_payments_inr: cur.gross,
+        refunds_received_inr: cur.refAmt,
+        net_expenditure_inr: cur.net,
+        completed_rides: cur.pays.length,
+        average_per_ride_inr: cur.pays.length ? Math.round((cur.gross / cur.pays.length) * 100) / 100 : 0,
+      },
+      comparison: {
+        year: prevY,
+        month: prevM,
+        label: new Date(Date.UTC(prevY, prevM - 1, 1)).toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
+        net_expenditure_inr: prev.net,
+        delta_inr: delta,
+        delta_pct: deltaPct,
+      },
+      weekly_breakdown: [...wkMap.values()].sort((a, b) => a.week - b.week),
+      daily_history: [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
+      payment_method_breakdown: [...pmMap.values()].map((pm) => ({
+        ...pm,
+        share_pct: cur.gross > 0 ? Math.round((pm.total_inr * 1000) / cur.gross) / 10 : 0,
+      })),
+      monthly_trends: trends,
+      transactions: items,
+    };
+
+    if (path === '/wallet/reports/monthly' && fmt === 'csv') {
+      const lines = [
+        'Rider X Monthly Travel Expense Report',
+        `Period,"${label}",Timezone,Asia/Kolkata`,
+        `Gross Ride Payments (INR),${cur.gross.toFixed(2)}`,
+        `Refunds Received (INR),${cur.refAmt.toFixed(2)}`,
+        `Net Travel Expenditure (INR),${cur.net.toFixed(2)}`,
+        `Completed Rides,${cur.pays.length}`,
+        '',
+        'Booking Code,Corridor,Method,Amount (INR),Refund (INR),Status,Ref,Timestamp',
+        ...items.map((t) => `"${t.booking_code}","${t.corridor}","${t.method}",${t.amount_inr.toFixed(2)},${t.refund_inr.toFixed(2)},"${t.status}","${t.transaction_ref}","${t.settled_at}"`),
+      ];
+      return new Response(lines.join('\n'), {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="riderx-expense-${year}-${String(month).padStart(2, '0')}.csv"`,
+        },
+      });
+    }
+    return json(200, payload);
+  }
+
+  if (method === 'GET' && path === '/wallet/analytics/yearly') {
+    const year = Number(url.searchParams.get('year') || new Date(Date.now() + 19800000).getUTCFullYear());
+    const months = [];
+    let yrGross = 0;
+    let yrRef = 0;
+    let yrRides = 0;
+    for (let m = 1; m <= 12; m++) {
+      const pays = db.payments.filter((p) => {
+        if (p.passenger_id !== currentUser.id || (p.status !== 'paid' && p.status !== 'refunded')) return false;
+        const d = new Date(Date.parse(p.paid_at) + 19800000);
+        return d.getUTCFullYear() === year && d.getUTCMonth() + 1 === m;
+      });
+      const refs = (db.wallet_txs || []).filter((t) => {
+        if (t.user_id !== currentUser.id || t.status !== 'completed' || t.category !== 'refund') return false;
+        const d = new Date(Date.parse(t.created_at) + 19800000);
+        return d.getUTCFullYear() === year && d.getUTCMonth() + 1 === m;
+      });
+      const g = pays.reduce((s, p) => s + p.amount, 0);
+      const rf = refs.reduce((s, r) => s + r.amount, 0);
+      yrGross += g;
+      yrRef += rf;
+      yrRides += pays.length;
+      months.push({
+        month: m,
+        label: new Date(Date.UTC(year, m - 1, 1)).toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
+        rides: pays.length,
+        gross_inr: g,
+        refunds_inr: rf,
+        net_inr: Math.max(0, g - rf),
+      });
+    }
+    return json(200, {
+      year,
+      timezone: 'Asia/Kolkata',
+      summary: {
+        gross_ride_payments_inr: yrGross,
+        refunds_received_inr: yrRef,
+        net_expenditure_inr: Math.max(0, yrGross - yrRef),
+        completed_rides: yrRides,
+        average_per_ride_inr: yrRides ? Math.round((yrGross / yrRides) * 100) / 100 : 0,
+      },
+      months,
+    });
+  }
+
+  if (path === '/wallet/withdrawals') {
+    return json(403, {
+      enabled: false,
+      code: 'WITHDRAWALS_DISABLED_REGULATORY',
+      error: 'Customer wallet withdrawals are disabled under RBI PPI compliance and Razorpay Standard Checkout constraints.',
+    });
+  }
+
+  if (method === 'POST' && path === '/wallet/pay') {
+    const body = await readJsonBody(req);
+    const bid = Number(body.booking_id || 0);
+    const ride = db.rides.find((r) => r.id === bid);
+    if (!ride) return json(404, { error: 'Booking not found.' });
+    if (ride.passenger_id !== currentUser.id) return json(403, { error: 'Forbidden' });
+    if (ride.status === 'cancelled') return json(400, { error: 'Cancelled rides cannot be paid.' });
+    if (ride.payment_status === 'paid') return json(409, { error: 'Booking is already paid.' });
+    const amount = ride.final_fare || ride.estimated_fare;
+    const amtPaise = Math.round(amount * 100);
+    const balPaise = Math.round(currentUser.wallet_balance * 100);
+    if (balPaise < amtPaise) {
+      const sf = amtPaise - balPaise;
+      return json(400, {
+        code: 'INSUFFICIENT_WALLET_BALANCE',
+        shortfall_paise: sf,
+        shortfall_inr: sf / 100,
+        error: `Insufficient wallet balance (Shortfall: INR ${(sf / 100).toFixed(2)}).`,
+      });
+    }
+    const now = new Date().toISOString();
+    const txRef = `WAL-RX-${Date.now().toString().slice(-6)}`;
+    currentUser.wallet_balance = (balPaise - amtPaise) / 100;
+    db.wallet_txs = db.wallet_txs || [];
+    db.next_ids.wallet_tx = db.next_ids.wallet_tx || 1;
+    db.wallet_txs.unshift({
+      id: db.next_ids.wallet_tx++,
+      user_id: currentUser.id,
+      booking_id: ride.id,
+      booking_code: ride.booking_code,
+      tx_type: 'debit',
+      category: 'ride_payment',
+      balance_bucket: 'cash',
+      status: 'completed',
+      amount,
+      balance_after: currentUser.wallet_balance,
+      description: `Ride fare settled via Rider X Wallet (${ride.booking_code})`,
+      gateway_ref: txRef,
+      created_at: now,
+    });
+    ride.payment_status = 'paid';
+    ride.payment_method = 'wallet';
+    ride.transaction_ref = txRef;
+    ride.paid_at = now;
+    db.payments.push({
+      id: db.next_ids.payment++,
+      ride_id: ride.id,
+      booking_code: ride.booking_code,
+      passenger_id: ride.passenger_id,
+      passenger_name: currentUser.full_name,
+      amount,
+      method: 'wallet',
+      payment_timing: String(body.payment_timing || ride.payment_timing || 'post_ride'),
+      transaction_ref: txRef,
+      status: 'paid',
+      paid_at: now,
+    });
+    await saveDb(db);
+    return json(200, { ride: serializeRide(ride, db, currentUser.role), transaction_ref: txRef, balance: currentUser.wallet_balance });
+  }
+
+  if (method === 'GET' && path === '/wallet/promos') {
+    return json(200, {
+      campaigns: [
+        { id: 1, code: 'WELCOME50', title: 'New Passenger Welcome Bonus', reward_type: 'welcome', amount_inr: 50, valid_days: 30, eligibility_note: 'Promo balance usable up to 20% per ride', redeemed: false, expires_at: '' },
+      ],
+    });
+  }
+
+  if (method === 'POST' && path === '/wallet/promos/claim') {
+    return json(403, { error: 'Promotional claims settle on the authoritative C++20 PostgreSQL backend.' });
+  }
+
+  if (method === 'GET' && path === '/admin/promos') {
+    if (currentUser.role !== 'admin') return json(403, { error: 'Forbidden' });
+    return json(200, { campaigns: [] });
   }
 
   if (method === 'POST' && path === '/passenger/wallet/topup') {
@@ -1969,7 +2321,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     });
   }
 
-  if (method === 'POST' && path === '/passenger/wallet/recharges') {
+  if (method === 'POST' && (path === '/passenger/wallet/recharges' || path === '/wallet/deposit/create-order')) {
     const body = await readJsonBody(req);
     const amt = Number(body.amount || 0);
     const amtPaise = Math.round(amt * 100);
@@ -2105,7 +2457,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     });
   }
 
-  if (method === 'POST' && (path === '/passenger/wallet/recharges/verify' || path === '/passenger/wallet/recharges/sandbox-complete')) {
+  if (method === 'POST' && (path === '/passenger/wallet/recharges/verify' || path === '/wallet/deposit/verify' || path === '/passenger/wallet/recharges/sandbox-complete')) {
     const body = await readJsonBody(req);
     const orderId = String(body.order_id || '').trim();
     const isSandboxRoute = path.endsWith('/sandbox-complete');

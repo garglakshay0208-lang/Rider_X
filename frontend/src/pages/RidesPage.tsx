@@ -9,6 +9,7 @@ import {
   Star,
   XCircle,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { api, formatDateTime, formatINR } from '../api';
 import { RideMap } from '../components/RideMap';
 import { useAuth } from '../context/AuthContext';
@@ -37,6 +38,18 @@ export const RidesPage: React.FC = () => {
   // Payment state
   const [payMethod, setPayMethod] = useState<'upi' | 'wallet' | 'cash'>('upi');
   const [upiId, setUpiId] = useState('');
+  const [walletBalance, setWalletBalance] = useState<number>(user?.wallet_balance ?? 0);
+  const [promoBalance, setPromoBalance] = useState<number>(0);
+
+  const refreshWalletBalance = async () => {
+    try {
+      const res = await api.get('/wallet/balance');
+      if (typeof res.data.balance === 'number') setWalletBalance(res.data.balance);
+      if (typeof res.data.promo_balance === 'number') setPromoBalance(res.data.promo_balance);
+    } catch {
+      // keep existing snapshot
+    }
+  };
   // Rating state
   const [stars, setStars] = useState(5);
   const [comment, setComment] = useState('');
@@ -82,6 +95,7 @@ export const RidesPage: React.FC = () => {
 
   useEffect(() => {
     loadRides();
+    refreshWalletBalance();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
@@ -182,8 +196,16 @@ export const RidesPage: React.FC = () => {
       } else {
         notify(`Payment successful (${res.data.transaction_ref})!`);
       }
+      refreshWalletBalance();
     } catch (err: any) {
-      setErrorMsg(err?.response?.data?.error || 'Payment failed.');
+      const data = err?.response?.data;
+      if (data?.code === 'INSUFFICIENT_WALLET_BALANCE' && typeof data.shortfall_inr === 'number') {
+        setErrorMsg(
+          `Insufficient Wallet Balance (Shortfall: ${formatINR(data.shortfall_inr)}). Add money in Wallet or switch to UPI / Cash.`
+        );
+      } else {
+        setErrorMsg(data?.error || 'Payment failed.');
+      }
     }
   };
 
@@ -641,6 +663,34 @@ export const RidesPage: React.FC = () => {
                             Pay {formatINR(selected.final_fare)} Now
                           </button>
                         </div>
+                        {payMethod === 'wallet' && (() => {
+                          const maxPromo = Math.min(promoBalance, Math.round(selected.final_fare * 20) / 100);
+                          const coverable = walletBalance + maxPromo;
+                          const shortfall = Math.max(0, Number((selected.final_fare - coverable).toFixed(2)));
+                          return (
+                            <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                Rider X Wallet: <strong>{formatINR(walletBalance)}</strong> Cash
+                                {promoBalance > 0 && (
+                                  <span className="ml-1 text-emerald-700">
+                                    (+ up to {formatINR(maxPromo)} Promo eligible)
+                                  </span>
+                                )}
+                                {shortfall > 0 && (
+                                  <div className="mt-0.5 font-semibold text-rose-700">
+                                    Shortfall: {formatINR(shortfall)} needed for this ride
+                                  </div>
+                                )}
+                              </div>
+                              <Link
+                                to="/wallet"
+                                className="rounded-md border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100"
+                              >
+                                {shortfall > 0 ? 'Add Money via UPI' : 'Open Wallet'}
+                              </Link>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>

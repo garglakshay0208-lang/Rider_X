@@ -1,33 +1,43 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import QRCode from 'qrcode';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  BarChart3,
   Bell,
+  Building2,
   CheckCheck,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   CreditCard,
+  Download,
   ExternalLink,
   Gift,
+  Info,
   MessageSquareWarning,
   PlusCircle,
   QrCode,
+  Receipt,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
   Smartphone,
+  Tag,
   User as UserIcon,
   Wallet,
   X,
 } from 'lucide-react';
 import { api, formatDateTime, formatINR } from '../api';
+import { MonthlyExpenseTracker } from '../components/MonthlyExpenseTracker';
 import { useAuth } from '../context/AuthContext';
 import { isValidIndianPhone } from '../lib/validation';
 import {
   AppNotification,
   ComplaintItem,
   PassengerProfile,
+  PromoCampaign,
   WalletDashboardData,
   WalletRechargeOrder,
   WalletTransaction,
@@ -46,29 +56,33 @@ const PRESET_AMOUNTS = [100, 500, 1000, 2000];
 const UPI_HANDLES = ['@okicici', '@oksbi', '@ybl', '@paytm'];
 
 const CATEGORY_LABELS: Record<string, string> = {
+  deposit: 'Deposit',
   recharge: 'Recharge',
   topup: 'Recharge',
   ride_payment: 'Ride Payment',
   refund: 'Refund',
   promo_credit: 'Promo Bonus',
   promo_expiry: 'Promo Expired',
+  withdrawal: 'Withdrawal',
   admin_adjustment: 'Adjustment',
   credit: 'Credit',
   debit: 'Debit',
 };
 
 const FILTER_TYPES = [
-  { id: 'all', label: 'All' },
-  { id: 'credit', label: 'Credits' },
-  { id: 'debit', label: 'Debits' },
-  { id: 'recharge', label: 'Recharges' },
-  { id: 'ride_payment', label: 'Rides' },
+  { id: 'all', label: 'All Transactions' },
+  { id: 'deposit', label: 'Deposits' },
+  { id: 'ride_payment', label: 'Ride Payments' },
   { id: 'refund', label: 'Refunds' },
+  { id: 'promo_credit', label: 'Promo Credits' },
+  { id: 'withdrawal', label: 'Withdrawals' },
 ] as const;
+
+type PayChannelType = 'upi_id' | 'upi_qr' | 'gpay' | 'phonepe' | 'bhim' | 'card' | 'netbanking';
 
 export const WalletPage: React.FC = () => {
   const { user, refreshMe } = useAuth();
-  const [tab, setTab] = useState<'wallet' | 'profile' | 'notifications' | 'complaints'>('wallet');
+  const [tab, setTab] = useState<'wallet' | 'expenses' | 'profile' | 'notifications' | 'complaints'>('wallet');
 
   const [walletData, setWalletData] = useState<WalletDashboardData>({
     balance: user?.wallet_balance ?? 0,
@@ -83,12 +97,21 @@ export const WalletPage: React.FC = () => {
       total_refunded_paise: 0,
       pending_recharges_count: 0,
     },
+    monthly_spend: {
+      gross_ride_payments_inr: 0,
+      refunds_received_inr: 0,
+      net_expenditure_inr: 0,
+      completed_rides: 0,
+      average_per_ride_inr: 0,
+    },
+    pagination: { page: 1, limit: 15, total: 0, total_pages: 1 },
     gateway: {
       provider: 'razorpay_sandbox',
       mode: 'sandbox',
       configured: true,
       checkout_key_id: '',
       webhook_enabled: true,
+      withdrawals_enabled: false,
       presets_inr: PRESET_AMOUNTS,
     },
     transactions: [],
@@ -96,14 +119,18 @@ export const WalletPage: React.FC = () => {
   });
 
   const [topupAmount, setTopupAmount] = useState<string>('500');
-  const [payChannel, setPayChannel] = useState<'upi_id' | 'upi_qr' | 'gateway'>('upi_id');
+  const [payChannel, setPayChannel] = useState<PayChannelType>('upi_id');
   const [upiId, setUpiId] = useState<string>('');
   const [upiQrDataUrl, setUpiQrDataUrl] = useState<string>('');
 
   const [txTypeFilter, setTxTypeFilter] = useState<string>('all');
   const [txStatusFilter, setTxStatusFilter] = useState<string>('all');
+  const [txPage, setTxPage] = useState<number>(1);
   const [selectedTx, setSelectedTx] = useState<WalletTransaction | null>(null);
   const [pendingOrder, setPendingOrder] = useState<WalletRechargeOrder | null>(null);
+  const [promos, setPromos] = useState<PromoCampaign[]>([]);
+  const [promoCodeInput, setPromoCodeInput] = useState<string>('');
+  const [withdrawalNote, setWithdrawalNote] = useState<string>('');
 
   const [profile, setProfile] = useState<PassengerProfile>({
     full_name: user?.full_name || '',
@@ -123,9 +150,9 @@ export const WalletPage: React.FC = () => {
   const [busy, setBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'pending' | 'err'; text: string } | null>(null);
 
-  const loadWallet = async (typeF = txTypeFilter, statusF = txStatusFilter) => {
-    const res = await api.get<WalletDashboardData>('/passenger/wallet', {
-      params: { type: typeF, status: statusF, limit: 80 },
+  const loadWallet = async (typeF = txTypeFilter, statusF = txStatusFilter, pageF = txPage) => {
+    const res = await api.get<WalletDashboardData>('/wallet', {
+      params: { type: typeF, status: statusF, page: pageF, limit: 15 },
     });
     setWalletData(res.data);
 
@@ -141,13 +168,14 @@ export const WalletPage: React.FC = () => {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [wRes, pRes, nRes, cRes] = await Promise.allSettled([
-        api.get<WalletDashboardData>('/passenger/wallet', {
-          params: { type: txTypeFilter, status: txStatusFilter, limit: 80 },
+      const [wRes, pRes, nRes, cRes, prRes] = await Promise.allSettled([
+        api.get<WalletDashboardData>('/wallet', {
+          params: { type: txTypeFilter, status: txStatusFilter, page: txPage, limit: 15 },
         }),
         api.get('/passenger/profile'),
         api.get('/passenger/notifications'),
         api.get('/passenger/complaints'),
+        api.get('/wallet/promos'),
       ]);
       if (wRes.status === 'fulfilled') {
         setWalletData(wRes.value.data);
@@ -163,6 +191,9 @@ export const WalletPage: React.FC = () => {
       if (cRes.status === 'fulfilled') {
         setComplaints(cRes.value.data.complaints || []);
       }
+      if (prRes.status === 'fulfilled') {
+        setPromos(prRes.value.data.campaigns || []);
+      }
     } finally {
       setLoading(false);
     }
@@ -174,9 +205,9 @@ export const WalletPage: React.FC = () => {
 
   useEffect(() => {
     if (!loading) {
-      loadWallet(txTypeFilter, txStatusFilter).catch(() => {});
+      loadWallet(txTypeFilter, txStatusFilter, txPage).catch(() => {});
     }
-  }, [txTypeFilter, txStatusFilter]);
+  }, [txTypeFilter, txStatusFilter, txPage]);
 
   // Generate blue (non-black) UPI QR SVG Data URL when upi_intent_uri changes
   useEffect(() => {
@@ -482,19 +513,99 @@ export const WalletPage: React.FC = () => {
     }
   };
 
+  const handleClaimPromo = async (code: string) => {
+    const clean = code.trim().toUpperCase();
+    if (!clean) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.post('/wallet/promos/claim', { code: clean });
+      setFeedback({
+        type: 'ok',
+        text: `Promo ${clean} claimed (+${formatINR(res.data.credited_inr)} Promo Balance).`,
+      });
+      setPromoCodeInput('');
+      await Promise.all([loadWallet(), loadAll()]);
+    } catch (err: any) {
+      setFeedback({
+        type: 'err',
+        text: err?.response?.data?.error || 'Could not claim promo code.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDownloadReceipt = async (txId: number) => {
+    try {
+      const res = await api.get(`/wallet/transactions/${txId}/receipt`, { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `riderx-receipt-TX-${txId}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      setFeedback({ type: 'err', text: 'Could not download transaction receipt.' });
+    }
+  };
+
+  const handleCheckWithdrawals = async () => {
+    try {
+      await api.get('/wallet/withdrawals');
+      setWithdrawalNote('Withdrawals active.');
+    } catch (err: any) {
+      setWithdrawalNote(
+        err?.response?.data?.error ||
+          'Customer wallet withdrawals are disabled under RBI PPI compliance and Razorpay Standard Checkout limits.'
+      );
+    }
+  };
+
   const unreadCount = notifications.filter((n) => !n.is_read).length;
   const summary = walletData.summary;
   const gw = walletData.gateway;
 
   return (
     <div className="max-w-6xl mx-auto px-2 sm:px-4 py-4 space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      {/* Header + Quick Action Navigation */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Wallet &amp; UPI Top-Up</h1>
+          <h1 className="text-2xl font-bold text-slate-900">Rider X Persistent Wallet &amp; UPI</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Add funds via UPI ID or QR, monitor live status updates, and review every transaction.
+            Bank-to-wallet UPI top-ups, automatic ride checkout, verified refunds, and monthly expenditure reports.
           </p>
+          <div className="flex flex-wrap gap-2 mt-3">
+            <a
+              href="#add-money-card"
+              onClick={() => setTab('wallet')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-yellow-400 hover:bg-yellow-300 px-3 py-1.5 text-xs font-bold text-slate-900"
+            >
+              <PlusCircle className="w-3.5 h-3.5" /> Add Money
+            </a>
+            <Link
+              to="/rides"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 px-3 py-1.5 text-xs font-bold text-sky-800"
+            >
+              <CreditCard className="w-3.5 h-3.5" /> Pay for Ride
+            </Link>
+            <a
+              href="#tx-history-panel"
+              onClick={() => setTab('wallet')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700"
+            >
+              <Receipt className="w-3.5 h-3.5 text-sky-600" /> Transaction History
+            </a>
+            <button
+              type="button"
+              onClick={() => setTab('expenses')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-800"
+            >
+              <BarChart3 className="w-3.5 h-3.5" /> Monthly Analytics
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-3">
@@ -521,6 +632,7 @@ export const WalletPage: React.FC = () => {
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
         {[
           { id: 'wallet', label: 'Wallet & UPI', icon: Wallet },
+          { id: 'expenses', label: 'Monthly Expenses', icon: BarChart3 },
           { id: 'profile', label: 'Profile', icon: UserIcon },
           { id: 'notifications', label: `Alerts (${unreadCount})`, icon: Bell },
           { id: 'complaints', label: 'Support', icon: MessageSquareWarning },
@@ -568,50 +680,67 @@ export const WalletPage: React.FC = () => {
         </div>
       ) : (
         <>
+          {tab === 'expenses' && <MonthlyExpenseTracker />}
+
           {tab === 'wallet' && (
             <div className="space-y-6">
               {/* 4 Clean Summary Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                    Available Balance <Wallet className="w-4 h-4 text-emerald-600" />
+                    Available Cash <Wallet className="w-4 h-4 text-emerald-600" />
                   </div>
                   <div className="mt-1.5 font-mono text-2xl font-bold text-slate-900">
                     {formatINR(walletData.balance)}
                   </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    Promo: {formatINR(walletData.promo_balance || 0)}
+                  </div>
                 </div>
 
                 <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                    Total Added via UPI <ArrowDownLeft className="w-4 h-4 text-sky-600" />
+                    Total Deposited <ArrowDownLeft className="w-4 h-4 text-sky-600" />
                   </div>
                   <div className="mt-1.5 font-mono text-2xl font-bold text-sky-700">
                     {formatINR(summary?.total_added ?? 0)}
                   </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    {summary?.pending_recharges_count ?? 0} pending order(s)
+                  </div>
                 </div>
 
                 <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                    Total Ride Spend <ArrowUpRight className="w-4 h-4 text-rose-500" />
+                    Total Spent &amp; Refunds <ArrowUpRight className="w-4 h-4 text-rose-500" />
                   </div>
                   <div className="mt-1.5 font-mono text-2xl font-bold text-slate-900">
                     {formatINR(summary?.total_spent ?? 0)}
                   </div>
+                  <div className="mt-1 text-[11px] text-amber-700 font-medium">
+                    Refunded: {formatINR(summary?.total_refunded ?? 0)}
+                  </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                    Total Refunds <RotateCcw className="w-4 h-4 text-amber-600" />
+                <div
+                  onClick={() => setTab('expenses')}
+                  className="cursor-pointer rounded-xl border border-emerald-200 bg-emerald-50/50 hover:bg-emerald-50 p-4 shadow-sm transition"
+                >
+                  <div className="flex items-center justify-between text-xs font-medium text-emerald-800">
+                    This Month Spend <BarChart3 className="w-4 h-4 text-emerald-600" />
                   </div>
-                  <div className="mt-1.5 font-mono text-2xl font-bold text-amber-700">
-                    {formatINR(summary?.total_refunded ?? 0)}
+                  <div className="mt-1.5 font-mono text-2xl font-bold text-emerald-800">
+                    {formatINR(walletData.monthly_spend?.net_expenditure_inr ?? 0)}
+                  </div>
+                  <div className="mt-1 text-[11px] text-emerald-700">
+                    {walletData.monthly_spend?.completed_rides ?? 0} rides • Open Tracker →
                   </div>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 {/* Add Money via UPI Card */}
-                <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+                <div id="add-money-card" className="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                       <PlusCircle className="w-5 h-5 text-amber-500" /> Add Money via UPI
@@ -633,12 +762,16 @@ export const WalletPage: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* UPI Payment Channel Tabs */}
-                  <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-slate-50 p-1 border border-slate-200">
+                  {/* Supported Payment Channels (UPI ID / QR / GPay / PhonePe / BHIM / Card / NetBanking) */}
+                  <div className="grid grid-cols-4 gap-1.5 rounded-lg bg-slate-50 p-1.5 border border-slate-200">
                     {[
                       { id: 'upi_id', label: 'UPI ID', icon: Smartphone },
-                      { id: 'upi_qr', label: 'UPI QR / App', icon: QrCode },
-                      { id: 'gateway', label: 'Other', icon: CreditCard },
+                      { id: 'upi_qr', label: 'UPI QR', icon: QrCode },
+                      { id: 'gpay', label: 'GPay', icon: Smartphone },
+                      { id: 'phonepe', label: 'PhonePe', icon: Smartphone },
+                      { id: 'bhim', label: 'BHIM', icon: Smartphone },
+                      { id: 'card', label: 'Card', icon: CreditCard },
+                      { id: 'netbanking', label: 'NetBank', icon: Building2 },
                     ].map((opt) => {
                       const OptIcon = opt.icon;
                       const active = payChannel === opt.id;
@@ -646,15 +779,15 @@ export const WalletPage: React.FC = () => {
                         <button
                           key={opt.id}
                           type="button"
-                          onClick={() => setPayChannel(opt.id as typeof payChannel)}
-                          className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-xs font-semibold transition ${
+                          onClick={() => setPayChannel(opt.id as PayChannelType)}
+                          className={`flex items-center justify-center gap-1 rounded-md py-1.5 px-1 text-[11px] font-semibold transition ${
                             active
                               ? 'bg-white text-sky-700 border border-sky-200 shadow-xs'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
-                          <OptIcon className="w-3.5 h-3.5" />
-                          {opt.label}
+                          <OptIcon className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
                         </button>
                       );
                     })}
@@ -721,9 +854,18 @@ export const WalletPage: React.FC = () => {
                       </div>
                     )}
 
-                    {payChannel === 'upi_qr' && (
+                    {(payChannel === 'upi_qr' ||
+                      payChannel === 'gpay' ||
+                      payChannel === 'phonepe' ||
+                      payChannel === 'bhim') && (
                       <p className="rounded-lg bg-sky-50 border border-sky-200 p-2.5 text-xs text-sky-800">
-                        Generates a UPI QR code and app payment link. Your wallet updates automatically as soon as UPI confirms.
+                        Generates a UPI QR code and direct intent link for GPay, PhonePe, or BHIM. Wallet credits only after backend payment signature confirmation.
+                      </p>
+                    )}
+
+                    {(payChannel === 'card' || payChannel === 'netbanking') && (
+                      <p className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-xs text-amber-800">
+                        Proceeds via Razorpay checkout ({payChannel === 'card' ? 'Debit / Credit Card' : 'NetBanking'}).
                       </p>
                     )}
 
@@ -734,9 +876,9 @@ export const WalletPage: React.FC = () => {
                     >
                       <Smartphone className="w-4 h-4 text-amber-800" />
                       {busy
-                        ? 'Starting UPI...'
-                        : payChannel === 'gateway'
-                        ? `Pay ${formatINR(Number(topupAmount || 0))}`
+                        ? 'Creating Order...'
+                        : payChannel === 'card' || payChannel === 'netbanking'
+                        ? `Pay ${formatINR(Number(topupAmount || 0))} (${payChannel.toUpperCase()})`
                         : `Pay ${formatINR(Number(topupAmount || 0))} via UPI`}
                     </button>
                   </form>
@@ -836,13 +978,16 @@ export const WalletPage: React.FC = () => {
                 </div>
 
                 {/* Simple Light Transaction History */}
-                <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+                <div id="tx-history-panel" className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <h2 className="text-base font-bold text-slate-900">Transaction History</h2>
                     <div className="flex flex-wrap items-center gap-2">
                       <select
                         value={txStatusFilter}
-                        onChange={(e) => setTxStatusFilter(e.target.value)}
+                        onChange={(e) => {
+                          setTxStatusFilter(e.target.value);
+                          setTxPage(1);
+                        }}
                         className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
                       >
                         <option value="all">All Statuses</option>
@@ -867,7 +1012,10 @@ export const WalletPage: React.FC = () => {
                       <button
                         key={f.id}
                         type="button"
-                        onClick={() => setTxTypeFilter(f.id)}
+                        onClick={() => {
+                          setTxTypeFilter(f.id);
+                          setTxPage(1);
+                        }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                           txTypeFilter === f.id
                             ? 'bg-sky-100 text-sky-800 border border-sky-300'
@@ -953,6 +1101,101 @@ export const WalletPage: React.FC = () => {
                       </table>
                     </div>
                   )}
+
+                  {/* Pagination */}
+                  {(walletData.pagination?.total_pages ?? 1) > 1 && (
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-200 text-xs text-slate-600">
+                      <span>
+                        Page {walletData.pagination?.page || txPage} of {walletData.pagination?.total_pages || 1} ({walletData.pagination?.total || 0} records)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={txPage <= 1}
+                          onClick={() => setTxPage((p) => Math.max(1, p - 1))}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 disabled:opacity-40"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                        </button>
+                        <button
+                          type="button"
+                          disabled={txPage >= (walletData.pagination?.total_pages || 1)}
+                          onClick={() => setTxPage((p) => p + 1)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 disabled:opacity-40"
+                        >
+                          Next <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Promo Rewards & Withdrawal Policy Strip */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                      <Tag className="w-4 h-4 text-amber-600" /> Promotional Credits (Non-Withdrawable)
+                    </span>
+                    <span className="text-[11px] font-medium text-amber-800">
+                      Max 20% discount per ride
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      value={promoCodeInput}
+                      onChange={(e) => setPromoCodeInput(e.target.value)}
+                      placeholder="Enter promo code (e.g. WELCOME50)"
+                      className="flex-1 rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs font-mono uppercase text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || !promoCodeInput.trim()}
+                      onClick={() => handleClaimPromo(promoCodeInput)}
+                      className="rounded-lg bg-amber-400 hover:bg-amber-300 px-3.5 py-1.5 text-xs font-bold text-slate-900 disabled:opacity-40"
+                    >
+                      Claim
+                    </button>
+                  </div>
+                  {promos.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {promos.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          disabled={busy || p.redeemed}
+                          onClick={() => handleClaimPromo(p.code)}
+                          className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${
+                            p.redeemed
+                              ? 'border-slate-200 bg-white text-slate-400 line-through'
+                              : 'border-amber-300 bg-white text-amber-900 hover:bg-amber-100'
+                          }`}
+                        >
+                          {p.code} (+₹{p.amount_inr})
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Info className="w-4 h-4 text-sky-600" /> Bank Withdrawal Status
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCheckWithdrawals}
+                      className="rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                    >
+                      View Regulatory Policy
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    {withdrawalNote ||
+                      'Rider X Wallet balances stay permanently linked to your account for ride fares and refunds. Cash-to-bank customer withdrawals remain disabled pending RBI PPI authorization.'}
+                  </p>
                 </div>
               </div>
             </div>
@@ -1217,6 +1460,22 @@ export const WalletPage: React.FC = () => {
                   {selectedTx.description}
                 </p>
               </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => handleDownloadReceipt(selectedTx.id)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-50 border border-sky-200 hover:bg-sky-100 px-3.5 py-2 text-xs font-bold text-sky-800"
+              >
+                <Download className="w-3.5 h-3.5" /> Download Receipt
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedTx(null)}
+                className="rounded-lg bg-slate-100 hover:bg-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>

@@ -13,6 +13,7 @@ namespace riderx::services {
 struct LockedWallet {
     int wallet_id = 0;
     int user_id = 0;
+    std::optional<int> passenger_id;
     int64_t balance_paise = 0;
     int64_t promo_balance_paise = 0;
     bool promo_active = false;
@@ -32,17 +33,20 @@ inline LockedWallet lock_and_sync_wallet(pqxx::work& tx, int user_id) {
     );
 
     auto w = tx.exec(
-        "SELECT id, user_id, balance_paise, promo_balance_paise, currency, "
-        "COALESCE(promo_expires_at::text, '') AS promo_exp_text, "
-        "(promo_balance_paise > 0 AND (promo_expires_at IS NULL OR promo_expires_at > NOW())) AS promo_valid, "
-        "(promo_balance_paise > 0 AND promo_expires_at IS NOT NULL AND promo_expires_at <= NOW()) AS promo_expired "
-        "FROM wallets WHERE user_id = $1 FOR UPDATE",
+        "SELECT w.id, w.user_id, w.balance_paise, w.promo_balance_paise, w.currency, "
+        "p.id AS passenger_id, "
+        "COALESCE(w.promo_expires_at::text, '') AS promo_exp_text, "
+        "(w.promo_balance_paise > 0 AND (w.promo_expires_at IS NULL OR w.promo_expires_at > NOW())) AS promo_valid, "
+        "(w.promo_balance_paise > 0 AND w.promo_expires_at IS NOT NULL AND w.promo_expires_at <= NOW()) AS promo_expired "
+        "FROM wallets w LEFT JOIN passengers p ON p.user_id = w.user_id "
+        "WHERE w.user_id = $1 FOR UPDATE OF w",
         pqxx::params{user_id}
     );
 
     LockedWallet lw;
     lw.wallet_id = w[0]["id"].as<int>();
     lw.user_id = w[0]["user_id"].as<int>();
+    if (!w[0]["passenger_id"].is_null()) lw.passenger_id = w[0]["passenger_id"].as<int>();
     lw.balance_paise = w[0]["balance_paise"].as<int64_t>();
     lw.promo_balance_paise = w[0]["promo_balance_paise"].as<int64_t>();
     lw.currency = w[0]["currency"].as<std::string>();
@@ -59,9 +63,9 @@ inline LockedWallet lock_and_sync_wallet(pqxx::work& tx, int user_id) {
         );
         tx.exec(
             "INSERT INTO wallet_transactions "
-            "(wallet_id, tx_type, category, balance_bucket, status, amount, amount_paise, balance_after, balance_after_paise, description) "
-            "VALUES ($1, 'debit', 'promo_expiry', 'promo', 'completed', $2, $3, 0.00, 0, 'Promotional credit expired')",
-            pqxx::params{lw.wallet_id, paise_to_inr(expired_paise), expired_paise}
+            "(wallet_id, passenger_id, tx_type, category, balance_bucket, payment_method, status, amount, amount_paise, balance_after, balance_after_paise, description) "
+            "VALUES ($1, $2, 'debit', 'promo_expiry', 'promo', 'promo', 'completed', $3, $4, 0.00, 0, 'Promotional credit expired')",
+            pqxx::params{lw.wallet_id, lw.passenger_id, paise_to_inr(expired_paise), expired_paise}
         );
     }
     return lw;
@@ -84,7 +88,7 @@ inline LedgerWriteResult credit_wallet_cash_paise(
     int user_id,
     int64_t amount_paise,
     const std::string& tx_type,     // "credit" | "topup" | "refund"
-    const std::string& category,    // "recharge" | "refund" | "admin_adjustment" | "credit"
+    const std::string& category,    // "deposit" | "recharge" | "refund" | "admin_adjustment" | "credit"
     const std::string& description,
     const std::string& gateway_ref = "",
     std::optional<int> booking_id = std::nullopt,
@@ -92,7 +96,8 @@ inline LedgerWriteResult credit_wallet_cash_paise(
     std::optional<int> recharge_id = std::nullopt,
     std::optional<int> refund_id = std::nullopt,
     const std::string& idempotency_key = "",
-    const nlohmann::json& metadata = nlohmann::json::object()
+    const nlohmann::json& metadata = nlohmann::json::object(),
+    const std::string& payment_method = "wallet"
 ) {
     if (amount_paise <= 0) {
         return {false, false, 0, 0, 0, "Credit amount must be positive paise."};
@@ -120,14 +125,14 @@ inline LedgerWriteResult credit_wallet_cash_paise(
 
     auto ins = tx.exec(
         "INSERT INTO wallet_transactions "
-        "(wallet_id, booking_id, payment_id, recharge_id, refund_id, tx_type, category, balance_bucket, status, "
+        "(wallet_id, passenger_id, booking_id, payment_id, recharge_id, refund_id, tx_type, category, balance_bucket, payment_method, status, "
         "amount, amount_paise, balance_after, balance_after_paise, description, gateway_ref, idempotency_key, metadata_json) "
-        "VALUES ($1, $2, $3, $4, $5, $6, $7, 'cash', 'completed', $8, $9, $10, $11, $12, $13, NULLIF($14,''), $15::jsonb) "
+        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'cash', $9, 'completed', $10, $11, $12, $13, $14, $15, NULLIF($16,''), $17::jsonb) "
         "RETURNING id",
         pqxx::params{
-            lw.wallet_id,
+            lw.wallet_id, lw.passenger_id,
             booking_id, payment_id, recharge_id, refund_id,
-            tx_type, category,
+            tx_type, category, payment_method,
             paise_to_inr(amount_paise), amount_paise,
             next_inr, next_paise,
             description, gateway_ref, idempotency_key, metadata.dump()
@@ -182,12 +187,12 @@ inline LedgerWriteResult debit_wallet_cash_paise(
 
     auto ins = tx.exec(
         "INSERT INTO wallet_transactions "
-        "(wallet_id, booking_id, payment_id, tx_type, category, balance_bucket, status, "
+        "(wallet_id, passenger_id, booking_id, payment_id, tx_type, category, balance_bucket, payment_method, status, "
         "amount, amount_paise, balance_after, balance_after_paise, description, gateway_ref, idempotency_key, metadata_json) "
-        "VALUES ($1, $2, $3, 'debit', $4, 'cash', 'completed', $5, $6, $7, $8, $9, $10, NULLIF($11,''), $12::jsonb) "
+        "VALUES ($1, $2, $3, $4, 'debit', $5, 'cash', 'wallet', 'completed', $6, $7, $8, $9, $10, $11, NULLIF($12,''), $13::jsonb) "
         "RETURNING id",
         pqxx::params{
-            lw.wallet_id, booking_id, payment_id, category,
+            lw.wallet_id, lw.passenger_id, booking_id, payment_id, category,
             paise_to_inr(amount_paise), amount_paise,
             next_inr, next_paise,
             description, gateway_ref, idempotency_key, metadata.dump()
@@ -205,6 +210,7 @@ struct RideWalletDebitResult {
     int64_t cash_applied_paise = 0;
     int64_t promo_applied_paise = 0;
     int64_t cash_balance_after_paise = 0;
+    int64_t shortfall_paise = 0;
     std::string error;
 };
 
@@ -221,14 +227,18 @@ inline RideWalletDebitResult debit_wallet_for_ride(
     auto lw = lock_and_sync_wallet(tx, user_id);
     auto split = compute_wallet_split(fare_paise, lw.balance_paise, lw.promo_balance_paise, lw.promo_active);
     if (!split.sufficient) {
+        int64_t shortfall_p = std::max<int64_t>(0, split.cash_applied_paise - lw.balance_paise);
+        std::string short_s = std::to_string(paise_to_inr(shortfall_p));
+        short_s = short_s.substr(0, short_s.find('.') + 3);
+        std::string bal_s = std::to_string(paise_to_inr(lw.balance_paise));
+        bal_s = bal_s.substr(0, bal_s.find('.') + 3);
         return {
             false,
             split.cash_applied_paise,
             split.promo_applied_paise,
             lw.balance_paise,
-            "Insufficient wallet balance. Available INR " +
-                std::to_string(paise_to_inr(lw.balance_paise)).substr(0, std::to_string(paise_to_inr(lw.balance_paise)).find('.') + 3) +
-                ". Please recharge your wallet first."
+            shortfall_p,
+            "Insufficient wallet balance (Available INR " + bal_s + ", Shortfall INR " + short_s + "). Add money to wallet first."
         };
     }
 
@@ -245,11 +255,11 @@ inline RideWalletDebitResult debit_wallet_for_ride(
         nlohmann::json meta = {{"cash_paise", split.cash_applied_paise}, {"promo_paise", split.promo_applied_paise}};
         tx.exec(
             "INSERT INTO wallet_transactions "
-            "(wallet_id, booking_id, payment_id, tx_type, category, balance_bucket, status, "
+            "(wallet_id, passenger_id, booking_id, payment_id, tx_type, category, balance_bucket, payment_method, status, "
             "amount, amount_paise, balance_after, balance_after_paise, description, gateway_ref, idempotency_key, metadata_json) "
-            "VALUES ($1, $2, $3, 'debit', 'ride_payment', 'cash', 'completed', $4, $5, $6, $7, $8, $9, NULLIF($10,''), $11::jsonb)",
+            "VALUES ($1, $2, $3, $4, 'debit', 'ride_payment', 'cash', 'wallet', 'completed', $5, $6, $7, $8, $9, $10, NULLIF($11,''), $12::jsonb)",
             pqxx::params{
-                lw.wallet_id, booking_id, payment_id,
+                lw.wallet_id, lw.passenger_id, booking_id, payment_id,
                 paise_to_inr(split.cash_applied_paise), split.cash_applied_paise,
                 paise_to_inr(next_cash), next_cash,
                 description, tx_ref, cash_idem, meta.dump()
@@ -261,11 +271,11 @@ inline RideWalletDebitResult debit_wallet_for_ride(
         std::string promo_idem = idempotency_key.empty() ? "" : (idempotency_key + ":promo");
         tx.exec(
             "INSERT INTO wallet_transactions "
-            "(wallet_id, booking_id, payment_id, tx_type, category, balance_bucket, status, "
+            "(wallet_id, passenger_id, booking_id, payment_id, tx_type, category, balance_bucket, payment_method, status, "
             "amount, amount_paise, balance_after, balance_after_paise, description, gateway_ref, idempotency_key) "
-            "VALUES ($1, $2, $3, 'debit', 'ride_payment', 'promo', 'completed', $4, $5, $6, $7, $8, $9, NULLIF($10,''))",
+            "VALUES ($1, $2, $3, $4, 'debit', 'ride_payment', 'promo', 'promo', 'completed', $5, $6, $7, $8, $9, $10, NULLIF($11,''))",
             pqxx::params{
-                lw.wallet_id, booking_id, payment_id,
+                lw.wallet_id, lw.passenger_id, booking_id, payment_id,
                 paise_to_inr(split.promo_applied_paise), split.promo_applied_paise,
                 paise_to_inr(next_promo), next_promo,
                 description + " (Promo Credit Applied)", tx_ref, promo_idem
@@ -273,7 +283,7 @@ inline RideWalletDebitResult debit_wallet_for_ride(
         );
     }
 
-    return {true, split.cash_applied_paise, split.promo_applied_paise, next_cash, ""};
+    return {true, split.cash_applied_paise, split.promo_applied_paise, next_cash, 0, ""};
 }
 
 /**
@@ -297,10 +307,10 @@ inline LedgerWriteResult credit_promo_paise(
     );
     auto ins = tx.exec(
         "INSERT INTO wallet_transactions "
-        "(wallet_id, tx_type, category, balance_bucket, status, amount, amount_paise, balance_after, balance_after_paise, description, idempotency_key) "
-        "VALUES ($1, 'credit', 'promo_credit', 'promo', 'completed', $2, $3, $4, $5, $6, NULLIF($7,'')) RETURNING id",
+        "(wallet_id, passenger_id, tx_type, category, balance_bucket, payment_method, status, amount, amount_paise, balance_after, balance_after_paise, description, idempotency_key) "
+        "VALUES ($1, $2, 'credit', 'promo_credit', 'promo', 'promo', 'completed', $3, $4, $5, $6, $7, NULLIF($8,'')) RETURNING id",
         pqxx::params{
-            lw.wallet_id,
+            lw.wallet_id, lw.passenger_id,
             paise_to_inr(promo_paise), promo_paise,
             paise_to_inr(next_promo), next_promo,
             description, idempotency_key

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, RotateCcw, ShieldAlert, Wallet } from 'lucide-react';
+import { Gift, RefreshCw, RotateCcw, Search, ShieldAlert, Wallet } from 'lucide-react';
 import { api, formatDateTime, formatINR } from '../api';
+import { PromoCampaign } from '../types';
 
 interface AdminWalletTx {
   id: number;
@@ -35,7 +36,11 @@ interface ReconcileReport {
 
 export const AdminWalletPanel: React.FC = () => {
   const [txs, setTxs] = useState<AdminWalletTx[]>([]);
+  const [promos, setPromos] = useState<PromoCampaign[]>([]);
   const [reconcile, setReconcile] = useState<ReconcileReport | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterCat, setFilterCat] = useState('all');
+  const [filterStatus, setFilterStatus] = useState('all');
   const [adjUserId, setAdjUserId] = useState('');
   const [adjBucket, setAdjBucket] = useState<'cash' | 'promo'>('cash');
   const [adjDir, setAdjDir] = useState<'credit' | 'debit'>('credit');
@@ -43,17 +48,25 @@ export const AdminWalletPanel: React.FC = () => {
   const [adjReason, setAdjReason] = useState('');
   const [refBookingId, setRefBookingId] = useState('');
   const [refReason, setRefReason] = useState('');
+  const [promoCode, setPromoCode] = useState('');
+  const [promoTitle, setPromoTitle] = useState('');
+  const [promoAmount, setPromoAmount] = useState('50');
+  const [promoDays] = useState('30');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadFinance = async () => {
     try {
-      const [tRes, rRes] = await Promise.all([
-        api.get('/admin/wallet/transactions'),
+      const [tRes, rRes, pRes] = await Promise.all([
+        api.get('/admin/wallet/transactions', {
+          params: { search: searchQuery.trim(), category: filterCat, status: filterStatus },
+        }),
         api.get('/admin/wallet/reconcile'),
+        api.get('/admin/promos').catch(() => ({ data: { campaigns: [] } })),
       ]);
       setTxs(tRes.data.transactions || []);
       setReconcile(rRes.data);
+      setPromos(pRes.data?.campaigns || []);
     } catch {
       // Optional on static demo host
     }
@@ -61,7 +74,30 @@ export const AdminWalletPanel: React.FC = () => {
 
   useEffect(() => {
     loadFinance();
-  }, []);
+  }, [filterCat, filterStatus]);
+
+  const handleCreatePromo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await api.post('/admin/promos', {
+        code: promoCode.trim().toUpperCase(),
+        title: promoTitle.trim(),
+        reward_type: 'campaign',
+        amount: Number(promoAmount),
+        valid_days: Number(promoDays),
+      });
+      setMsg({ ok: true, text: `Promo campaign ${res.data.campaign?.code || promoCode} created.` });
+      setPromoCode('');
+      setPromoTitle('');
+      await loadFinance();
+    } catch (err: any) {
+      setMsg({ ok: false, text: err?.response?.data?.error || 'Could not create campaign.' });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -267,6 +303,108 @@ export const AdminWalletPanel: React.FC = () => {
             Issue Refund
           </button>
         </form>
+      </div>
+
+      {/* Promo Campaign Builder */}
+      <form
+        onSubmit={handleCreatePromo}
+        className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5 text-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-bold text-slate-900 flex items-center gap-1.5">
+            <Gift className="w-4 h-4 text-amber-500" /> Promotional Campaigns ({promos.length})
+          </div>
+          <span className="text-[11px] text-slate-500">
+            Credits stay in Promo bucket (max 20% fare discount, non-withdrawable)
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+          <input
+            required
+            placeholder="Code (e.g. FEST100)"
+            value={promoCode}
+            onChange={(e) => setPromoCode(e.target.value)}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900 font-mono uppercase"
+          />
+          <input
+            required
+            placeholder="Campaign title"
+            value={promoTitle}
+            onChange={(e) => setPromoTitle(e.target.value)}
+            className="sm:col-span-2 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+          />
+          <input
+            type="number"
+            min={5}
+            max={2000}
+            required
+            placeholder="Amount INR"
+            value={promoAmount}
+            onChange={(e) => setPromoAmount(e.target.value)}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+          />
+          <button
+            type="submit"
+            disabled={busy}
+            className="rounded-lg bg-amber-400 hover:bg-amber-300 px-3 py-1.5 font-bold text-slate-900 disabled:opacity-50"
+          >
+            Create Promo
+          </button>
+        </div>
+        {promos.length > 0 && (
+          <div className="flex flex-wrap gap-2 pt-1">
+            {promos.slice(0, 8).map((p) => (
+              <span
+                key={p.id}
+                className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800"
+              >
+                {p.code}: ₹{p.amount_inr} ({p.valid_days}d)
+              </span>
+            ))}
+          </div>
+        )}
+      </form>
+
+      {/* Search & Filter Wallet Ledger */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+          <input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search by TX ID, email, passenger name, or gateway ref..."
+            className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs text-slate-900"
+          />
+        </div>
+        <select
+          value={filterCat}
+          onChange={(e) => setFilterCat(e.target.value)}
+          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+        >
+          <option value="all">All Categories</option>
+          <option value="recharge">Recharges</option>
+          <option value="ride_payment">Ride Payments</option>
+          <option value="refund">Refunds</option>
+          <option value="promo_credit">Promo Credits</option>
+          <option value="admin_adjustment">Adjustments</option>
+        </select>
+        <select
+          value={filterStatus}
+          onChange={(e) => setFilterStatus(e.target.value)}
+          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+        >
+          <option value="all">All Statuses</option>
+          <option value="completed">Completed</option>
+          <option value="pending">Pending</option>
+          <option value="failed">Failed</option>
+        </select>
+        <button
+          type="button"
+          onClick={loadFinance}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+        >
+          Filter Ledger
+        </button>
       </div>
 
       {txs.length > 0 && (

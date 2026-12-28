@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowUpDown,
   Bike,
@@ -678,17 +678,28 @@ export const BookRidePage: React.FC = () => {
                     ))}
                   </div>
                   {paymentMethod === 'wallet' && (
-                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs flex items-center justify-between">
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
                       <span className="text-slate-700">
                         Available Cash: <strong className="text-emerald-800">{formatINR(walletBalance)}</strong>
                         {promoBalance > 0 && (
                           <span className="text-amber-700 ml-1.5">• Promo: {formatINR(promoBalance)}</span>
                         )}
                       </span>
-                      {walletBalance + Math.min(promoBalance, selectedRoute.estimated_fare * 0.2) <
-                        selectedRoute.estimated_fare && (
-                        <span className="text-rose-700 font-semibold">Low balance for Pay Now</span>
-                      )}
+                      {(() => {
+                        const promoAllowed = Math.min(promoBalance, selectedRoute.estimated_fare * 0.2);
+                        const shortfall = Math.max(0, selectedRoute.estimated_fare - (walletBalance + promoAllowed));
+                        if (shortfall > 0.01) {
+                          return (
+                            <span className="text-rose-700 font-semibold">
+                              Shortfall: {formatINR(shortfall)} •{' '}
+                              <Link to="/wallet" className="underline text-sky-700">
+                                Add Money
+                              </Link>
+                            </span>
+                          );
+                        }
+                        return <span className="text-emerald-700 font-semibold">Ready for Wallet Pay</span>;
+                      })()}
                     </div>
                   )}
                   {paymentMethod === 'upi' && paymentTiming === 'pre_ride' && (

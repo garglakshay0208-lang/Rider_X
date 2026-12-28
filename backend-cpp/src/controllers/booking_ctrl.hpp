@@ -10,6 +10,7 @@
 #include "../repositories/booking_repo.hpp"
 #include "../security/crypto.hpp"
 #include "../services/fare_calculator.hpp"
+#include "../services/payment_checkout.hpp"
 #include "../services/payment_provider.hpp"
 #include "../utils/logger.hpp"
 #include "../validators/validators.hpp"
@@ -702,14 +703,16 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
             std::string pay_st = cur[0]["payment_status"].as<std::string>();
             int64_t sec_since = cur[0]["sec_since_update"].as<int64_t>();
             int64_t paid_paise = 0;
+            std::string orig_method = "wallet";
             std::optional<int> paid_payment_id;
             if (pay_st == "paid") {
                 auto pay_row = tx.exec(
-                    "SELECT id, amount_paise, cash_applied_paise, amount FROM payments WHERE booking_id = $1 AND status = 'completed' FOR UPDATE",
+                    "SELECT id, method, amount_paise, cash_applied_paise, amount FROM payments WHERE booking_id = $1 AND status = 'completed' FOR UPDATE",
                     pqxx::params{booking_id}
                 );
                 if (!pay_row.empty()) {
                     paid_payment_id = pay_row[0]["id"].as<int>();
+                    orig_method = pay_row[0]["method"].as<std::string>();
                     paid_paise = pay_row[0]["cash_applied_paise"].as<int64_t>() > 0
                         ? pay_row[0]["cash_applied_paise"].as<int64_t>()
                         : (pay_row[0]["amount_paise"].as<int64_t>() > 0
@@ -734,25 +737,61 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
                 tx.exec("UPDATE drivers SET is_available = TRUE, updated_at = NOW() WHERE id = $1", pqxx::params{*drv_id});
             }
 
+            std::string refund_status = "NONE";
+            std::string refund_route = orig_method;
             if (pay_st == "paid" && policy.eligible && policy.refund_paise > 0) {
                 auto dup_ref = tx.exec("SELECT id FROM refunds WHERE booking_id = $1", pqxx::params{booking_id});
                 if (dup_ref.empty()) {
                     auto lw = riderx::services::lock_and_sync_wallet(tx, pas_uid);
-                    auto ref_ins = tx.exec(
-                        "INSERT INTO refunds (booking_id, payment_id, wallet_id, amount_paise, policy_applied, status, reason, initiated_by_user_id, completed_at) "
-                        "VALUES ($1, $2, $3, $4, $5, 'completed', $6, $7, NOW()) RETURNING id",
-                        pqxx::params{booking_id, paid_payment_id, lw.wallet_id, policy.refund_paise, policy.policy_code, reason, claims->user_id}
-                    );
-                    int ref_id = ref_ins[0]["id"].as<int>();
-                    if (paid_payment_id.has_value()) {
-                        tx.exec("UPDATE payments SET status = 'refunded' WHERE id = $1", pqxx::params{*paid_payment_id});
+                    if (orig_method == "wallet") {
+                        refund_route = "wallet";
+                        refund_status = "SUCCESSFUL";
+                        auto ref_ins = tx.exec(
+                            "INSERT INTO refunds (booking_id, payment_id, wallet_id, amount_paise, policy_applied, status, refund_route, reason, initiated_by_user_id, completed_at) "
+                            "VALUES ($1, $2, $3, $4, $5, 'SUCCESSFUL', 'wallet', $6, $7, NOW()) RETURNING id",
+                            pqxx::params{booking_id, paid_payment_id, lw.wallet_id, policy.refund_paise, policy.policy_code, reason, claims->user_id}
+                        );
+                        int ref_id = ref_ins[0]["id"].as<int>();
+                        if (paid_payment_id.has_value()) {
+                            tx.exec("UPDATE payments SET status = 'refunded' WHERE id = $1", pqxx::params{*paid_payment_id});
+                        }
+                        riderx::services::credit_wallet_cash_paise(
+                            tx, pas_uid, policy.refund_paise, "refund", "refund",
+                            "Cancellation Refund (" + bcode + "): " + policy.policy_code,
+                            "REF-" + bcode, booking_id, paid_payment_id, std::nullopt, ref_id,
+                            "refund:booking:" + std::to_string(booking_id),
+                            nlohmann::json::object(), "wallet"
+                        );
+                        riderx::repositories::create_notification(
+                            tx, pas_uid, booking_id, "WALLET_REFUND_CREDITED",
+                            "Wallet Refund Credited: " + bcode,
+                            "Refund for cancelled ride " + bcode + " has been credited to your Rider X Wallet."
+                        );
+                    } else if (orig_method == "upi" || orig_method == "card_gateway") {
+                        refund_route = "external_gateway";
+                        refund_status = "PROCESSING";
+                        tx.exec(
+                            "INSERT INTO refunds (booking_id, payment_id, wallet_id, amount_paise, policy_applied, status, refund_route, reason, initiated_by_user_id) "
+                            "VALUES ($1, $2, $3, $4, $5, 'PROCESSING', 'external_gateway', $6, $7)",
+                            pqxx::params{booking_id, paid_payment_id, lw.wallet_id, policy.refund_paise, policy.policy_code, reason, claims->user_id}
+                        );
+                        if (paid_payment_id.has_value()) {
+                            tx.exec("UPDATE payments SET status = 'refunded' WHERE id = $1", pqxx::params{*paid_payment_id});
+                        }
+                        riderx::repositories::create_notification(
+                            tx, pas_uid, booking_id, "EXTERNAL_REFUND_PROCESSING",
+                            "Refund Processing: " + bcode,
+                            "Eligible refund for " + bcode + " initiated to your original " + orig_method + " payment source."
+                        );
+                    } else {
+                        refund_route = "cash_waived";
+                        refund_status = "SUCCESSFUL";
+                        tx.exec(
+                            "INSERT INTO refunds (booking_id, payment_id, wallet_id, amount_paise, policy_applied, status, refund_route, reason, initiated_by_user_id, completed_at) "
+                            "VALUES ($1, $2, $3, $4, $5, 'SUCCESSFUL', 'cash_waived', $6, $7, NOW())",
+                            pqxx::params{booking_id, paid_payment_id, lw.wallet_id, policy.refund_paise, policy.policy_code, reason, claims->user_id}
+                        );
                     }
-                    riderx::services::credit_wallet_cash_paise(
-                        tx, pas_uid, policy.refund_paise, "refund", "refund",
-                        "Cancellation Refund (" + bcode + "): " + policy.policy_code,
-                        "REF-" + bcode, booking_id, paid_payment_id, std::nullopt, ref_id,
-                        "refund:booking:" + std::to_string(booking_id)
-                    );
                 }
             }
 
@@ -764,6 +803,8 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
                 {"refund_policy", {
                     {"eligible", policy.eligible},
                     {"policy_code", policy.policy_code},
+                    {"refund_status", refund_status},
+                    {"refund_route", refund_route},
                     {"refund_paise", policy.refund_paise},
                     {"refund_inr", riderx::services::paise_to_inr(policy.refund_paise)},
                     {"cancellation_fee_paise", policy.cancellation_fee_paise},
@@ -779,6 +820,9 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
     CROW_ROUTE(app, "/api/rides/<int>/pay").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int booking_id) {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        if (!ctx.rate_limiter.allow("pay:" + std::to_string(claims->user_id), 25, 60)) {
+            return riderx::middleware::json_res(429, {{"error", "Too many payment attempts. Wait briefly."}});
+        }
         try {
             auto body = nlohmann::json::parse(req.body);
             std::string method = body.value("method", "cash");
@@ -794,91 +838,12 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
 
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
-
-            if (!idem_key.empty()) {
-                auto prev_p = tx.exec("SELECT transaction_ref, status FROM payments WHERE idempotency_key = $1", pqxx::params{idem_key});
-                if (!prev_p.empty()) {
-                    auto full = tx.exec(riderx::repositories::BOOKING_SELECT_SQL + " WHERE b.id = $1", pqxx::params{booking_id});
-                    tx.commit();
-                    return riderx::middleware::json_res(200, {
-                        {"transaction_ref", prev_p[0]["transaction_ref"].as<std::string>()},
-                        {"payment_status", prev_p[0]["status"].as<std::string>()},
-                        {"ride", riderx::repositories::row_to_booking_json(full[0])}
-                    });
-                }
-            }
-
-            auto cur = tx.exec(
-                "SELECT b.passenger_id, b.booking_code, b.final_fare, b.status, b.payment_status, pu.id AS passenger_user_id "
-                "FROM bookings b JOIN passengers p ON p.id = b.passenger_id JOIN users pu ON pu.id = p.user_id "
-                "WHERE b.id = $1 FOR UPDATE",
-                pqxx::params{booking_id}
+            auto res = riderx::services::execute_booking_payment(
+                tx, ctx.config, claims->user_id, claims->role, booking_id, method, timing, upi_id, idem_key
             );
-            if (cur.empty()) return riderx::middleware::json_res(404, {{"error", "Booking not found."}});
-
-            int pas_uid = cur[0]["passenger_user_id"].as<int>();
-            if (claims->role != "admin" && claims->user_id != pas_uid) {
-                return riderx::middleware::json_res(403, {{"error", "Forbidden"}});
-            }
-            std::string st = cur[0]["status"].as<std::string>();
-            if (st == "CANCELLED" || st == "REJECTED" || st == "EXPIRED") {
-                return riderx::middleware::json_res(400, {{"error", "Cannot pay for a closed/cancelled booking."}});
-            }
-            if (cur[0]["payment_status"].as<std::string>() == "paid") {
-                return riderx::middleware::json_res(409, {{"error", "Booking is already paid."}});
-            }
-
-            double amt = cur[0]["final_fare"].as<double>();
-            int64_t amt_paise = riderx::services::inr_to_paise(amt);
-            std::string bcode = cur[0]["booking_code"].as<std::string>();
-            int passenger_id = cur[0]["passenger_id"].as<int>();
-
-            // Insert preliminary payment record inside transaction to obtain authoritative payment_id for ledger linkage
-            auto pay_ins = tx.exec(
-                "INSERT INTO payments (booking_id, passenger_id, amount, amount_paise, method, provider, payment_timing, upi_id, idempotency_key, transaction_ref, webhook_verified, status) "
-                "VALUES ($1,$2,$3,$4,$5,'pending',$6,$7,NULLIF($8,''),$9,FALSE,'initiated') RETURNING id",
-                pqxx::params{booking_id, passenger_id, amt, amt_paise, method, timing, upi_id, idem_key, "INIT-" + bcode + "-" + riderx::security::random_hex(3)}
-            );
-            int payment_id = pay_ins[0]["id"].as<int>();
-
-            auto provider = riderx::services::make_payment_provider(method);
-            auto pr = provider->process(tx, pas_uid, booking_id, payment_id, bcode, amt, upi_id, ctx.config.payment_webhook_secret, idem_key);
-            if (!pr.ok) {
-                return riderx::middleware::json_res(400, {
-                    {"error", pr.error},
-                    {"code", method == "wallet" ? "INSUFFICIENT_WALLET_BALANCE" : "PAYMENT_FAILED"}
-                });
-            }
-
-            tx.exec(
-                "UPDATE payments SET provider = $2, transaction_ref = $3, webhook_verified = $4, status = $5::text, "
-                "cash_applied_paise = $6, promo_applied_paise = $7, "
-                "paid_at = CASE WHEN $5::text='completed' THEN NOW() ELSE NULL END "
-                "WHERE id = $1",
-                pqxx::params{payment_id, pr.provider, pr.transaction_ref, pr.webhook_verified, pr.status, pr.cash_applied_paise, pr.promo_applied_paise}
-            );
-
-            if (pr.status == "completed") {
-                std::string next_st = (st == "RIDE_COMPLETED") ? "PAYMENT_COMPLETED" : st;
-                tx.exec("UPDATE bookings SET payment_status = 'paid', payment_timing = $2, status = $3, updated_at = NOW() WHERE id = $1",
-                        pqxx::params{booking_id, timing, next_st});
-                if (next_st != st) {
-                    riderx::repositories::record_status_history(tx, booking_id, st, next_st, claims->user_id, "Payment settled");
-                }
-            }
-
-            auto full = tx.exec(riderx::repositories::BOOKING_SELECT_SQL + " WHERE b.id = $1", pqxx::params{booking_id});
+            if (!res.ok) return riderx::middleware::json_res(res.http_status, res.body);
             tx.commit();
-            return riderx::middleware::json_res(200, {
-                {"payment_id", payment_id},
-                {"transaction_ref", pr.transaction_ref},
-                {"provider_status", pr.status},
-                {"webhook_verified", pr.webhook_verified},
-                {"cash_applied_paise", pr.cash_applied_paise},
-                {"promo_applied_paise", pr.promo_applied_paise},
-                {"wallet_balance_after_paise", pr.cash_balance_after_paise},
-                {"ride", riderx::repositories::row_to_booking_json(full[0])}
-            });
+            return riderx::middleware::json_res(res.http_status, res.body);
         } catch (const std::exception& ex) {
             riderx::logger::error("payment_init_failed", {{"booking_id", booking_id}, {"error", ex.what()}});
             return riderx::middleware::json_res(400, {{"error", std::string("Payment initiation failed: ") + ex.what()}});
