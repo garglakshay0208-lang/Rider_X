@@ -18,17 +18,17 @@ export const VehicleVisual: React.FC<VehicleVisualProps> = ({
 
   return (
     <div
-      className={`relative w-full ${heightClass} overflow-hidden rounded-lg border bg-gradient-to-br ${media.frameClass} flex items-center justify-center`}
+      className={`relative w-full ${heightClass} overflow-hidden rounded-md border bg-white ${media.frameClass} flex items-center justify-center`}
     >
       <img
         src={media.image}
         alt={name}
         loading="lazy"
-        className="h-full w-full object-contain p-2 transition-transform duration-300 group-hover:scale-105"
+        className="h-full w-full object-contain p-2"
       />
       {!compact && (
         <span
-          className={`absolute top-2 right-2 rounded-full px-2 py-0.5 text-[10px] font-semibold shadow-sm ${media.badgeClass}`}
+          className={`absolute top-2 right-2 rounded px-2 py-0.5 text-[10px] font-semibold ${media.badgeClass}`}
         >
           {media.accentLabel}
         </span>

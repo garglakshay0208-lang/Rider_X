@@ -103,21 +103,21 @@ export const HomePage: React.FC = () => {
     <div className="min-h-screen rx-bg rx-adaptive flex flex-col">
       <PublicNavbar />
 
-      {/* Hero: Clean 2-Step Quick Estimator */}
+      {/* Hero: Direct Estimator */}
       <section className="mx-auto max-w-7xl w-full px-4 sm:px-6 py-8 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-6 space-y-5">
           <h1 className="text-3xl sm:text-5xl font-bold tracking-tight leading-[1.12]">
-            Pick a ride. Compare routes. Book in seconds.
+            Compare four routes before you book a ride.
           </h1>
 
-          <p className="text-sm sm:text-base opacity-75 max-w-xl leading-relaxed">
-            See 4 route choices, travel time, and exact fare before booking a Bike, Auto, E-Rickshaw, or 4–8 Seater Car.
+          <p className="text-sm sm:text-base opacity-80 max-w-xl leading-relaxed">
+            Enter a pickup and drop-off to view road distance, traffic delay estimates, and exact itemized fares across two-wheelers, auto rickshaws, sedans, SUVs, and vans.
           </p>
 
-          {/* Simple Quick Booking Card */}
-          <div className="glass-card rounded-xl p-5 space-y-4">
+          {/* Quick Booking Card */}
+          <div className="glass-card rounded-lg p-5 space-y-4">
             <div className="text-xs font-semibold opacity-75">
-              Step 1 · Enter pickup &amp; destination
+              Route locations
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -149,7 +149,7 @@ export const HomePage: React.FC = () => {
 
             <div className="space-y-2">
               <div className="text-xs font-semibold opacity-75">
-                Step 2 · Choose your vehicle
+                Vehicle tier
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {vehicles.map((v) => (
@@ -160,9 +160,9 @@ export const HomePage: React.FC = () => {
                       setSelectedVehicleId(v.id);
                       runPreview(v.id, pickup, drop);
                     }}
-                    className={`flex items-center gap-2 rounded-lg p-2 text-left text-xs font-medium border transition-all ${
+                    className={`flex items-center gap-2 rounded-md p-2 text-left text-xs font-medium border transition-colors ${
                       selectedVehicleId === v.id
-                        ? 'rx-accent-pill font-semibold shadow-sm'
+                        ? 'rx-accent-pill font-semibold'
                         : 'opacity-85 hover:opacity-100'
                     }`}
                     style={selectedVehicleId !== v.id ? { borderColor: 'var(--rx-border-subtle)' } : undefined}
@@ -174,32 +174,23 @@ export const HomePage: React.FC = () => {
                     />
                     <div className="min-w-0">
                       <div className="truncate font-semibold">{v.name.split(' (')[0]}</div>
-                      <div className="text-[10px] opacity-70">{v.seating_capacity} Seats · {formatINR(v.base_fare)}+</div>
+                      <div className="text-[11px] opacity-70">{v.seating_capacity} Seats · {formatINR(v.base_fare)}+</div>
                     </div>
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 pt-1">
+            <div className="pt-1 flex items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={handleBookClick}
-                className="rx-btn-primary rounded-lg px-6 py-3 text-sm inline-flex items-center gap-2 transition-all"
+                className="rx-btn-primary rounded-md px-6 py-3 text-sm inline-flex items-center gap-2 transition-colors"
               >
                 {user ? 'Book This Ride' : 'Sign In & Book Ride'}
                 <ArrowRight className="h-4 w-4" />
               </button>
-
-              <button
-                type="button"
-                onClick={() => runPreview()}
-                disabled={analyzing}
-                className="rounded-lg border px-4 py-3 text-xs font-semibold opacity-80 hover:opacity-100 transition-colors"
-                style={{ borderColor: 'var(--rx-border-subtle)' }}
-              >
-                {analyzing ? 'Checking...' : 'Update Prices'}
-              </button>
+              {analyzing && <span className="text-xs opacity-70 font-mono">Recalculating routes...</span>}
             </div>
           </div>
         </div>
@@ -217,10 +208,10 @@ export const HomePage: React.FC = () => {
           />
 
           {preview && (
-            <div className="glass-card rounded-xl p-4 space-y-3">
+            <div className="glass-card rounded-lg p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold">
-                  Choose a route ({preview.route_analysis.routes.length} options)
+                  Route options ({preview.route_analysis.routes.length})
                 </span>
                 {selectedRoute && (
                   <span className="font-mono text-xs sm:text-sm font-bold">
@@ -312,37 +303,41 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* Simple 3-Step Guide */}
+      {/* 4-Point Architecture & Workflow Grid */}
       <section className="mx-auto max-w-7xl w-full px-4 sm:px-6 py-8">
         <div className="mb-5">
-          <h2 className="text-2xl font-bold">How it works in 3 easy steps</h2>
-          <p className="text-sm opacity-70 mt-1">
-            Simple, clear pricing and safe pickup verification on every ride.
+          <h2 className="text-2xl font-bold">How the dispatch &amp; fare engine runs</h2>
+          <p className="text-sm opacity-75 mt-1">
+            Each stage is enforced on the server before a trip starts or a charge settles.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="glass-card rounded-xl p-5 space-y-1.5">
-            <div className="font-mono text-xs rx-accent-text font-bold">Step 1</div>
-            <h3 className="font-bold text-base">Compare 4 routes clearly</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="glass-card rounded-lg p-5 space-y-2">
+            <h3 className="font-bold text-base">Four-corridor road scoring</h3>
             <p className="text-xs opacity-75 leading-relaxed">
-              Pick the fastest highway or shortest road after checking real travel time, distance, and traffic upfront.
+              Evaluates four distinct road paths by highway ratio, segment speed limits, and delay risk instead of picking the shortest congested street.
             </p>
           </div>
 
-          <div className="glass-card rounded-xl p-5 space-y-1.5">
-            <div className="font-mono text-xs rx-accent-text font-bold">Step 2</div>
-            <h3 className="font-bold text-base">Verify with your 4-digit PIN</h3>
+          <div className="glass-card rounded-lg p-5 space-y-2">
+            <h3 className="font-bold text-base">Server-computed fares</h3>
             <p className="text-xs opacity-75 leading-relaxed">
-              Share your private boarding PIN only with your driver at pickup so the right ride starts safely.
+              Base fare, kilometre rate, duration minutes, and congestion surcharge are calculated authoritatively on the backend prior to driver lock.
             </p>
           </div>
 
-          <div className="glass-card rounded-xl p-5 space-y-1.5">
-            <div className="font-mono text-xs rx-accent-text font-bold">Step 3</div>
-            <h3 className="font-bold text-base">Pay &amp; track expenses</h3>
+          <div className="glass-card rounded-lg p-5 space-y-2">
+            <h3 className="font-bold text-base">Hashed 4-digit PIN gate</h3>
             <p className="text-xs opacity-75 leading-relaxed">
-              Pay before or after your trip with UPI or Cash, and see every receipt in your Travel History.
+              Your pickup PIN is hashed in PostgreSQL with a 15-minute expiry and 5-attempt cap; trips start only when your driver verifies it.
+            </p>
+          </div>
+
+          <div className="glass-card rounded-lg p-5 space-y-2">
+            <h3 className="font-bold text-base">Separate payment ledger</h3>
+            <p className="text-xs opacity-75 leading-relaxed">
+              Cash, UPI, and wallet entries sit apart from ride state so cancelled trips settle as waived or refunded cleanly without orphan charges.
             </p>
           </div>
         </div>
@@ -364,7 +359,7 @@ export const HomePage: React.FC = () => {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {vehicles.map((v) => (
-            <div key={v.id} className="group glass-card rounded-lg p-5 flex flex-col justify-between space-y-3">
+            <div key={v.id} className="glass-card rounded-lg p-5 flex flex-col justify-between space-y-3">
               <div className="space-y-3">
                 <VehicleVisual slug={v.slug} name={v.name} heightClass="h-40" />
                 <div className="flex items-baseline justify-between gap-2">

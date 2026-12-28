@@ -13,7 +13,8 @@ export const PublicNavbar: React.FC = () => {
   const navItems = [
     { to: '/', label: 'Home' },
     { to: '/about', label: 'About Us' },
-    { to: '/fleet', label: 'Services' },
+    { to: '/services', label: 'Services' },
+    { to: '/fleet', label: 'Fleet' },
     { to: '/safety', label: 'Safety' },
     { to: '/contact', label: 'Contact Us' },
   ];

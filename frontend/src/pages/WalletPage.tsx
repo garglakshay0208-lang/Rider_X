@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Bell,
   CheckCheck,
-  CreditCard,
   MessageSquareWarning,
   PlusCircle,
   ShieldCheck,
@@ -155,34 +154,26 @@ export const WalletPage: React.FC = () => {
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+    <div className="rx-adaptive max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider px-3 py-1 rounded-full bg-amber-500/15 text-amber-700 border border-amber-500/30">
-            <Wallet className="w-3.5 h-3.5" /> Account Hub
-          </span>
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 mt-2">
-            Wallet, Profile & Support
+          <h1 className="text-2xl sm:text-3xl font-bold text-white">
+            Wallet, Profile &amp; Support
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
+          <p className="text-sm text-slate-400 mt-1">
             Manage wallet ledger funds, saved commute settings, trip alerts, and support tickets.
           </p>
         </div>
 
-        <div className="rounded-2xl bg-slate-50 border border-slate-200 px-5 py-3 flex items-center gap-4">
-          <div className="w-11 h-11 rounded-xl bg-amber-400/20 text-amber-700 flex items-center justify-center">
-            <CreditCard className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-xs uppercase tracking-wider text-slate-500 font-semibold">Available Wallet</p>
-            <p className="text-2xl font-extrabold text-slate-900">{formatINR(balance)}</p>
-          </div>
+        <div className="glass-card rounded-lg px-5 py-3">
+          <p className="text-xs text-slate-400 font-semibold">Available Wallet</p>
+          <p className="font-mono text-2xl font-extrabold text-white">{formatINR(balance)}</p>
         </div>
       </div>
 
       {/* Sub-tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+      <div className="flex flex-wrap gap-2 border-b pb-3" style={{ borderColor: 'var(--rx-border-subtle)' }}>
         {[
           { id: 'wallet', label: 'Wallet & Ledger', icon: Wallet },
           { id: 'profile', label: 'Profile & Settings', icon: UserIcon },
@@ -199,10 +190,10 @@ export const WalletPage: React.FC = () => {
                 setTab(item.id as typeof tab);
                 setFeedback(null);
               }}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition ${
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition-colors ${
                 active
-                  ? 'bg-yellow-400 text-slate-950 shadow-sm'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  ? 'rx-btn-primary'
+                  : 'border border-slate-700/60 bg-slate-900/40 text-slate-300 hover:text-white'
               }`}
             >
               <Icon className="w-4 h-4" />

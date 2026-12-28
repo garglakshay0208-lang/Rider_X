@@ -105,17 +105,15 @@ export const AdminInviteAcceptPage: React.FC = () => {
     <div className="min-h-screen rx-bg rx-adaptive flex flex-col">
       <PublicNavbar />
       <div className="flex-1 mx-auto max-w-xl w-full px-4 py-12">
-        <div className="glass-card rounded-2xl p-6 sm:p-8 space-y-6">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-amber-400/20 text-amber-500 flex items-center justify-center">
-              <ShieldCheck className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-xl font-extrabold">Scoped Administrator Onboarding</h1>
-              <p className="text-xs opacity-75">
-                Single-use Super Admin invitation & mandatory TOTP MFA setup
-              </p>
-            </div>
+        <div className="glass-card rounded-lg p-6 sm:p-8 space-y-6">
+          <div>
+            <h1 className="text-xl font-extrabold flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 rx-accent-text" />
+              Scoped Administrator Onboarding
+            </h1>
+            <p className="text-xs opacity-75 mt-1">
+              Single-use Super Admin invitation &amp; mandatory TOTP MFA setup
+            </p>
           </div>
 
           {error && (

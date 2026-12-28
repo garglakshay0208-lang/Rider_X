@@ -188,12 +188,12 @@ export const AdminSecurityPanel: React.FC = () => {
     <div className="p-4 sm:p-6 space-y-6">
       {/* System Health + Active Admin Role Banner */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2">
+        <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+            <span className="text-xs font-bold text-amber-400 flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4" /> Authenticated Admin Context
             </span>
-            <span className="rounded-full bg-amber-500/20 border border-amber-500/35 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
+            <span className="rounded bg-amber-500/20 border border-amber-500/35 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
               {currentAdmin?.admin_role || 'ADMIN'}
             </span>
           </div>
@@ -209,8 +209,8 @@ export const AdminSecurityPanel: React.FC = () => {
 
         <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-              <Activity className="w-4 h-4" /> Service Health & MFA Re-Auth
+            <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+              <Activity className="w-4 h-4" /> Service Health &amp; MFA Re-Auth
             </span>
             <div className="flex items-center gap-2 text-[11px]">
               <span className={health?.database_connected ? 'text-emerald-400' : 'text-rose-400'}>
