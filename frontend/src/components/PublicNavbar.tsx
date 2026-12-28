@@ -15,7 +15,6 @@ export const PublicNavbar: React.FC = () => {
     { to: '/about', label: 'About Us' },
     { to: '/services', label: 'Services' },
     { to: '/fleet', label: 'Fleet' },
-    { to: '/upi-wallet', label: 'UPI Wallet' },
     { to: '/safety', label: 'Safety' },
     { to: '/contact', label: 'Contact Us' },
   ];

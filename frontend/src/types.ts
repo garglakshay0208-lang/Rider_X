@@ -338,49 +338,6 @@ export interface WalletDashboardData {
   recharges?: WalletRechargeOrder[];
 }
 
-export interface UpiWalletTx {
-  id: number;
-  upi_id: string;
-  tx_type: 'topup' | 'credit' | 'debit';
-  status: 'pending' | 'completed' | 'failed' | 'cancelled';
-  amount: number;
-  amount_paise: number;
-  balance_after: number;
-  balance_after_paise: number;
-  order_id: string;
-  payment_id: string;
-  upi_intent_uri: string;
-  description: string;
-  created_at: string;
-}
-
-export interface UpiWalletData {
-  created?: boolean;
-  wallet: {
-    id: number;
-    upi_id: string;
-    holder_name: string;
-    balance: number;
-    balance_paise: number;
-    total_added: number;
-    total_added_paise: number;
-    total_spent: number;
-    total_spent_paise: number;
-    receive_qr_uri: string;
-    created_at: string;
-    updated_at: string;
-  };
-  gateway: {
-    provider: string;
-    mode: 'disabled' | 'sandbox' | 'live';
-    configured: boolean;
-    checkout_key_id: string;
-    presets_inr: number[];
-  };
-  transactions: UpiWalletTx[];
-  pending_orders?: UpiWalletTx[];
-}
-
 export interface AppNotification {
   id: number;
   type: string;

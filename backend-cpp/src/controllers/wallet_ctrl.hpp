@@ -14,7 +14,6 @@
 #include "../services/wallet_service.hpp"
 #include "../utils/logger.hpp"
 #include "../validators/validators.hpp"
-#include "upi_wallet_routes.hpp"
 
 namespace riderx::controllers {
 
@@ -835,8 +834,6 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             return riderx::middleware::json_res(400, {{"error", std::string("Admin refund failed: ") + ex.what()}});
         }
     });
-
-    register_upi_wallet_routes(app, ctx);
 }
 
 } // namespace riderx::controllers

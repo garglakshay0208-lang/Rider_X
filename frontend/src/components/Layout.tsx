@@ -13,7 +13,6 @@ import {
   Moon,
   Navigation,
   ShieldCheck,
-  Smartphone,
   Sun,
   Wallet,
   X,
@@ -37,7 +36,6 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     { to: '/history', label: 'Travel History', icon: History },
     { to: '/analytics', label: 'Expense Analytics', icon: BarChart3 },
     { to: '/wallet', label: 'Wallet & Hub', icon: Wallet },
-    { to: '/upi-wallet', label: 'UPI ID Wallet', icon: Smartphone },
   ];
 
   const driverLinks = [
