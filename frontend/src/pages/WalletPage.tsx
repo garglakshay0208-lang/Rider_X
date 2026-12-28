@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, formatDateTime, formatINR } from '../api';
+import { UpiIdWalletPanel } from '../components/UpiIdWalletPanel';
 import { useAuth } from '../context/AuthContext';
 import { isValidIndianPhone } from '../lib/validation';
 import {
@@ -68,7 +69,7 @@ const FILTER_TYPES = [
 
 export const WalletPage: React.FC = () => {
   const { user, refreshMe } = useAuth();
-  const [tab, setTab] = useState<'wallet' | 'profile' | 'notifications' | 'complaints'>('wallet');
+  const [tab, setTab] = useState<'wallet' | 'upi_wallet' | 'profile' | 'notifications' | 'complaints'>('wallet');
 
   const [walletData, setWalletData] = useState<WalletDashboardData>({
     balance: user?.wallet_balance ?? 0,
@@ -521,6 +522,7 @@ export const WalletPage: React.FC = () => {
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
         {[
           { id: 'wallet', label: 'Wallet & UPI', icon: Wallet },
+          { id: 'upi_wallet', label: 'UPI ID Wallet', icon: QrCode },
           { id: 'profile', label: 'Profile', icon: UserIcon },
           { id: 'notifications', label: `Alerts (${unreadCount})`, icon: Bell },
           { id: 'complaints', label: 'Support', icon: MessageSquareWarning },
@@ -568,6 +570,8 @@ export const WalletPage: React.FC = () => {
         </div>
       ) : (
         <>
+          {tab === 'upi_wallet' && <UpiIdWalletPanel defaultName={user?.full_name || ''} />}
+
           {tab === 'wallet' && (
             <div className="space-y-6">
               {/* 4 Clean Summary Cards */}

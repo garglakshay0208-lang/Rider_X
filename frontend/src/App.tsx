@@ -21,6 +21,7 @@ const RidesPage = lazy(() => import('./pages/RidesPage').then((m) => ({ default:
 const HistoryPage = lazy(() => import('./pages/HistoryPage').then((m) => ({ default: m.HistoryPage })));
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage })));
 const WalletPage = lazy(() => import('./pages/WalletPage').then((m) => ({ default: m.WalletPage })));
+const UpiWalletPage = lazy(() => import('./pages/UpiWalletPage').then((m) => ({ default: m.UpiWalletPage })));
 const DriverDashboardPage = lazy(() =>
   import('./pages/DriverDashboardPage').then((m) => ({ default: m.DriverDashboardPage }))
 );
@@ -51,6 +52,7 @@ export const App: React.FC = () => {
                 <Route path="/services" element={<ServicesPage />} />
                 <Route path="/safety" element={<SafetyPage />} />
                 <Route path="/contact" element={<ContactPage />} />
+                <Route path="/upi-wallet" element={<UpiWalletPage />} />
                 <Route path="/auth" element={<AuthPage />} />
                 <Route path="/admin-invite" element={<AdminInviteAcceptPage />} />
 
