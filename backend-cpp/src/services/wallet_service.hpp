@@ -144,11 +144,4 @@ inline RefundPolicyDecision evaluate_cancellation_refund(
             "Automatic refund is unavailable once the ride has started. Contact support for admin dispute review."};
 }
 
-inline std::string normalize_payment_state(const std::string& db_status) {
-    if (db_status == "created") return "CREATED";
-    if (db_status == "paid" || db_status == "completed" || db_status == "SUCCESSFUL") return "SUCCESSFUL";
-    if (db_status == "failed" || db_status == "cancelled" || db_status == "expired" || db_status == "FAILED") return "FAILED";
-    return "PENDING";
-}
-
 } // namespace riderx::services
