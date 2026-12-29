@@ -169,6 +169,7 @@ interface StoredWalletRecharge {
   payment_channel: string;
   upi_id: string;
   upi_intent_uri?: string;
+  qr_image_url?: string;
   gateway_order_id: string;
   gateway_payment_id: string;
   status: 'created' | 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled';
@@ -1260,6 +1261,255 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     return json(200, result);
   }
 
+  // ---- Shared Gateway Config & Trusted Razorpay Helpers ----
+  const resolveGatewayConfig = () => {
+    const rawMode = String(process.env.RIDERX_PAYMENT_MODE || 'disabled').trim().toLowerCase();
+    const keyId = String(process.env.RIDERX_RAZORPAY_KEY_ID || '').trim();
+    const keySecret = String(process.env.RIDERX_RAZORPAY_KEY_SECRET || '').trim();
+    const webhookSecret = String(
+      process.env.RIDERX_RAZORPAY_WEBHOOK_SECRET || process.env.RIDERX_PAYMENT_WEBHOOK_SECRET || '',
+    ).trim();
+    const merchantVpa = String(process.env.RIDERX_MERCHANT_UPI_VPA || '').trim();
+    const liveApproved =
+      String(process.env.RIDERX_WALLET_LIVE_APPROVED || 'false').trim().toLowerCase() === 'true';
+    const isProd = process.env.RIDERX_ENV !== 'development';
+    const apiBase =
+      !isProd && process.env.RIDERX_RAZORPAY_API_BASE
+        ? process.env.RIDERX_RAZORPAY_API_BASE.trim()
+        : 'https://api.razorpay.com/v1';
+
+    if (rawMode === 'live') {
+      if (!keyId || !keySecret || !webhookSecret) {
+        return {
+          mode: 'live_blocked' as const,
+          configured: false,
+          live_ready: false,
+          regulatory_approved: liveApproved,
+          block_reason:
+            'RIDERX_RAZORPAY_KEY_ID, RIDERX_RAZORPAY_KEY_SECRET, and RIDERX_RAZORPAY_WEBHOOK_SECRET must all be configured for live mode.',
+          keyId: '',
+          keySecret: '',
+          webhookSecret: '',
+          merchantVpa,
+          apiBase,
+        };
+      }
+      if (!liveApproved) {
+        return {
+          mode: 'live_blocked' as const,
+          configured: false,
+          live_ready: false,
+          regulatory_approved: false,
+          block_reason:
+            'Real-money wallet deposits require Indian regulatory & merchant approval (RIDERX_WALLET_LIVE_APPROVED=true).',
+          keyId: '',
+          keySecret: '',
+          webhookSecret: '',
+          merchantVpa,
+          apiBase,
+        };
+      }
+      return {
+        mode: 'live' as const,
+        configured: true,
+        live_ready: true,
+        regulatory_approved: true,
+        block_reason: '',
+        keyId,
+        keySecret,
+        webhookSecret,
+        merchantVpa,
+        apiBase,
+      };
+    }
+
+    if (rawMode === 'sandbox') {
+      if (isProd && process.env.RIDERX_ALLOW_SANDBOX_PREVIEW !== 'true') {
+        return {
+          mode: 'disabled' as const,
+          configured: false,
+          live_ready: false,
+          regulatory_approved: liveApproved,
+          block_reason: 'Sandbox test mode is disabled in production.',
+          keyId: '',
+          keySecret: '',
+          webhookSecret: '',
+          merchantVpa,
+          apiBase,
+        };
+      }
+      if (keyId.startsWith('rzp_live_')) {
+        return {
+          mode: 'disabled' as const,
+          configured: false,
+          live_ready: false,
+          regulatory_approved: liveApproved,
+          block_reason: 'Live Razorpay keys cannot run in sandbox mode.',
+          keyId: '',
+          keySecret: '',
+          webhookSecret: '',
+          merchantVpa,
+          apiBase,
+        };
+      }
+      if (!webhookSecret && !keySecret) {
+        return {
+          mode: 'disabled' as const,
+          configured: false,
+          live_ready: false,
+          regulatory_approved: liveApproved,
+          block_reason: 'Sandbox mode requires RIDERX_RAZORPAY_WEBHOOK_SECRET or RIDERX_RAZORPAY_KEY_SECRET.',
+          keyId: '',
+          keySecret: '',
+          webhookSecret: '',
+          merchantVpa,
+          apiBase,
+        };
+      }
+      return {
+        mode: 'sandbox' as const,
+        configured: true,
+        live_ready: false,
+        regulatory_approved: liveApproved,
+        block_reason: '',
+        keyId: '',
+        keySecret: keySecret || webhookSecret,
+        webhookSecret: webhookSecret || keySecret,
+        merchantVpa,
+        apiBase,
+      };
+    }
+
+    return {
+      mode: 'disabled' as const,
+      configured: false,
+      live_ready: false,
+      regulatory_approved: liveApproved,
+      block_reason:
+        'Wallet deposits are disabled until Razorpay merchant credentials (RIDERX_PAYMENT_MODE, RIDERX_RAZORPAY_KEY_ID, RIDERX_RAZORPAY_KEY_SECRET, RIDERX_RAZORPAY_WEBHOOK_SECRET) and regulatory approval (RIDERX_WALLET_LIVE_APPROVED=true) are configured.',
+      keyId: '',
+      keySecret: '',
+      webhookSecret: '',
+      merchantVpa,
+      apiBase,
+    };
+  };
+
+  const paymentStateFromStatus = (st: string) => {
+    if (st === 'created') return 'CREATED';
+    if (st === 'paid' || st === 'completed') return 'SUCCESSFUL';
+    if (st === 'failed' || st === 'cancelled' || st === 'expired') return 'FAILED';
+    return 'PENDING';
+  };
+
+  const safeEqHex = (a: string, b: string) => {
+    if (!a || !b || a.length !== b.length) return false;
+    try {
+      return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+    } catch {
+      return false;
+    }
+  };
+
+  const settleWalletRecharge = (
+    rec: StoredWalletRecharge,
+    owner: StoredUser,
+    targetStatus: 'paid' | 'failed' | 'cancelled' | 'expired',
+    paymentId: string,
+    reason = '',
+  ) => {
+    if (rec.status === 'paid') {
+      return { already_processed: true, status: 'paid' as const, balance_paise: Math.round(owner.wallet_balance * 100) };
+    }
+    db.wallet_txs = db.wallet_txs || [];
+    const ptx = db.wallet_txs.find((t) => t.recharge_id === rec.id && t.status === 'pending');
+
+    if (targetStatus === 'paid') {
+      rec.status = 'paid';
+      rec.gateway_payment_id = paymentId;
+      rec.verified_at = new Date().toISOString();
+      const nextPaise = Math.round(owner.wallet_balance * 100) + rec.amount_paise;
+      owner.wallet_balance = nextPaise / 100;
+      const desc = rec.upi_id
+        ? `UPI Recharge Settled (${rec.upi_id} • ${paymentId})`
+        : rec.payment_channel?.startsWith('upi')
+        ? `UPI Recharge Settled (${paymentId})`
+        : `Wallet Recharge Settled (${paymentId})`;
+      if (ptx) {
+        ptx.status = 'completed';
+        ptx.balance_after = owner.wallet_balance;
+        ptx.gateway_ref = paymentId;
+        ptx.description = desc;
+      }
+      return { already_processed: false, status: 'paid' as const, balance_paise: nextPaise };
+    }
+
+    rec.status = targetStatus;
+    rec.failure_reason = reason || `Payment ${targetStatus}`;
+    const txSt = targetStatus === 'cancelled' || targetStatus === 'expired' ? 'cancelled' : 'failed';
+    if (ptx) {
+      ptx.status = txSt;
+      ptx.description = `Wallet Recharge ${targetStatus}${reason ? `: ${reason}` : ''}`.slice(0, 195);
+    }
+    return { already_processed: false, status: targetStatus, balance_paise: Math.round(owner.wallet_balance * 100) };
+  };
+
+  // ---- Razorpay Authenticated Webhook (Raw Body HMAC-SHA256) ----
+  if (method === 'POST' && path === '/payments/razorpay/webhook') {
+    const gw = resolveGatewayConfig();
+    if (!gw.webhookSecret) {
+      return json(503, { error: 'Razorpay webhook secret not configured.' });
+    }
+    const rawBody = await req.text();
+    const sig = String(req.headers.get('X-Razorpay-Signature') || '').trim();
+    const expected = crypto.createHmac('sha256', gw.webhookSecret).update(rawBody).digest('hex');
+    if (!safeEqHex(expected, sig)) {
+      return json(401, { error: 'Invalid Razorpay webhook signature.' });
+    }
+    try {
+      const payload = JSON.parse(rawBody) as {
+        event?: string;
+        payload?: { payment?: { entity?: { order_id?: string; id?: string; amount?: number; currency?: string; error_description?: string } } };
+      };
+      const event = String(payload.event || '');
+      const ent = payload.payload?.payment?.entity;
+      if (!ent?.order_id || !ent?.id) {
+        return json(400, { error: 'Missing order_id or payment id in webhook payload.' });
+      }
+      db.recharges = db.recharges || [];
+      const rec = db.recharges.find((r) => r.gateway_order_id === ent.order_id);
+      if (!rec) return json(404, { error: 'Recharge order not found.' });
+      if (typeof ent.amount === 'number' && ent.amount > 0 && ent.amount !== rec.amount_paise) {
+        return json(400, { error: 'Webhook amount mismatch rejected.' });
+      }
+      if (ent.currency && ent.currency !== rec.currency) {
+        return json(400, { error: 'Webhook currency mismatch rejected.' });
+      }
+      const owner = db.users.find((u) => u.id === rec.user_id);
+      if (!owner) return json(404, { error: 'Wallet owner not found.' });
+
+      if (event === 'payment.captured' || event === 'order.paid') {
+        const res = settleWalletRecharge(rec, owner, 'paid', ent.id);
+        await saveDb(db);
+        return json(200, {
+          ok: true,
+          already_processed: res.already_processed,
+          status: res.status,
+          payment_state: paymentStateFromStatus(res.status),
+          balance_paise: res.balance_paise,
+        });
+      }
+      if (event === 'payment.failed') {
+        const res = settleWalletRecharge(rec, owner, 'failed', ent.id, String(ent.error_description || 'Gateway reported failure'));
+        await saveDb(db);
+        return json(200, { ok: true, status: res.status, payment_state: 'FAILED' });
+      }
+      return json(200, { ok: true, ignored_event: event });
+    } catch {
+      return json(400, { error: 'Malformed webhook payload.' });
+    }
+  }
+
   // ---- Authenticated User Required Below ----
   const currentUser = getBearerUser(req, db);
   if (!currentUser) {
@@ -1929,9 +2179,12 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       .filter((t) => t.status === 'completed' && t.category === 'refund')
       .reduce((s, t) => s + t.amount, 0);
 
-    const userRecharges = (db.recharges || []).filter((r) => r.user_id === currentUser.id).slice(0, 15);
-    const pendingCount = userRecharges.filter((r) => r.status === 'pending').length;
-    const gwMode = process.env.RIDERX_RAZORPAY_KEY_ID && process.env.RIDERX_RAZORPAY_KEY_SECRET ? 'live' : 'sandbox';
+    const userRecharges = (db.recharges || [])
+      .filter((r) => r.user_id === currentUser.id)
+      .slice(0, 15)
+      .map((r) => ({ ...r, upi_intent_uri: '', payment_state: paymentStateFromStatus(r.status) }));
+    const pendingCount = userRecharges.filter((r) => r.status === 'pending' || r.status === 'created').length;
+    const gw = resolveGatewayConfig();
 
     return json(200, {
       balance: currentUser.wallet_balance,
@@ -1950,11 +2203,15 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         pending_recharges_count: pendingCount,
       },
       gateway: {
-        provider: gwMode === 'live' ? 'razorpay' : 'razorpay_sandbox',
-        mode: gwMode,
-        configured: true,
-        checkout_key_id: process.env.RIDERX_RAZORPAY_KEY_ID || '',
-        webhook_enabled: true,
+        provider: gw.live_ready ? 'razorpay' : gw.mode === 'sandbox' ? 'razorpay_sandbox' : 'unconfigured',
+        mode: gw.mode,
+        configured: gw.configured,
+        live_ready: gw.live_ready,
+        regulatory_approved: gw.regulatory_approved,
+        block_reason: gw.block_reason,
+        checkout_key_id: gw.live_ready ? gw.keyId : '',
+        webhook_enabled: Boolean(gw.webhookSecret),
+        merchant_vpa_configured: Boolean(gw.merchantVpa),
         presets_inr: [100, 500, 1000, 2000],
       },
       transactions: filtered,
@@ -1970,6 +2227,14 @@ export default async (req: Request, _context: Context): Promise<Response> => {
   }
 
   if (method === 'POST' && path === '/passenger/wallet/recharges') {
+    const gw = resolveGatewayConfig();
+    if (!gw.configured) {
+      return json(503, {
+        error: gw.block_reason,
+        code: gw.mode === 'live_blocked' ? 'LIVE_PAYMENT_BLOCKED' : 'GATEWAY_NOT_CONFIGURED',
+        mode: gw.mode,
+      });
+    }
     const body = await readJsonBody(req);
     const amt = Number(body.amount || 0);
     const amtPaise = Math.round(amt * 100);
@@ -1977,18 +2242,18 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       return json(400, { error: 'Recharge amount must be between INR 1 and INR 50,000.' });
     }
     const rawChan = String(body.payment_channel || 'gateway').toLowerCase().trim();
-    const payChannel = ['upi_id', 'upi_qr', 'upi_app', 'gateway'].includes(rawChan) ? rawChan : 'gateway';
+    const payChannel = ['upi_id', 'upi_qr', 'upi_intent', 'upi_app', 'gpay', 'phonepe', 'bhim', 'card', 'netbanking', 'gateway'].includes(rawChan)
+      ? rawChan
+      : 'gateway';
     const upiId = String(body.upi_id || '').toLowerCase().trim();
     if (payChannel === 'upi_id' && !/^[a-z0-9._-]{2,}@[a-z]{2,}$/.test(upiId)) {
       return json(400, { error: 'Please enter a valid UPI ID (e.g. yourname@okicici).', code: 'INVALID_UPI_ID' });
     }
+    const deferOpen = Boolean(body.defer_open);
+    const initialStatus = deferOpen ? 'created' : 'pending';
     const idemKey = String(req.headers.get('Idempotency-Key') || body.idempotency_key || '').trim();
     db.recharges = db.recharges || [];
     db.wallet_txs = db.wallet_txs || [];
-
-    const merchantVpa = process.env.RIDERX_MERCHANT_UPI_VPA || 'riderx.sandbox@okaxis';
-    const makeUpiUri = (oid: string, paise: number) =>
-      `upi://pay?pa=${merchantVpa}&pn=RiderX%20Wallet&am=${(paise / 100).toFixed(2)}&cu=INR&tr=${oid}&tn=Wallet%20Recharge`;
 
     if (idemKey) {
       const existing = db.recharges.find((r) => r.idempotency_key === idemKey && r.user_id === currentUser.id);
@@ -2002,34 +2267,92 @@ export default async (req: Request, _context: Context): Promise<Response> => {
           currency: 'INR',
           payment_channel: existing.payment_channel || 'gateway',
           upi_id: existing.upi_id || '',
-          upi_intent_uri: existing.upi_intent_uri || makeUpiUri(existing.gateway_order_id, existing.amount_paise),
+          upi_intent_uri: '',
+          qr_image_url: existing.qr_image_url || '',
           status: existing.status,
-          mode: process.env.RIDERX_RAZORPAY_KEY_ID ? 'live' : 'sandbox',
-          key_id: process.env.RIDERX_RAZORPAY_KEY_ID || '',
+          payment_state: paymentStateFromStatus(existing.status),
+          mode: gw.mode,
+          key_id: gw.live_ready ? gw.keyId : '',
           expires_at: existing.expires_at,
         });
       }
     }
 
+    let orderId = '';
+    let qrImageUrl = '';
+    let providerUsed = 'razorpay_sandbox';
+
+    if (gw.mode === 'live') {
+      providerUsed = 'razorpay';
+      const authHdr = `Basic ${Buffer.from(`${gw.keyId}:${gw.keySecret}`).toString('base64')}`;
+      const rzpOrderResp = await fetch(`${gw.apiBase}/orders`, {
+        method: 'POST',
+        headers: { Authorization: authHdr, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: amtPaise,
+          currency: 'INR',
+          payment_capture: 1,
+          receipt: `rxw_${currentUser.id}_${crypto.randomBytes(4).toString('hex')}`,
+          notes: {
+            user_id: currentUser.id,
+            purpose: 'riderx_wallet_recharge',
+            channel: payChannel,
+            upi_id: upiId,
+            merchant_vpa: gw.merchantVpa,
+          },
+        }),
+      }).catch(() => null);
+
+      const rzpOrderJson = rzpOrderResp && rzpOrderResp.ok ? ((await rzpOrderResp.json()) as { id?: string }) : null;
+      if (!rzpOrderJson?.id) {
+        return json(502, {
+          error: 'Unable to create genuine Razorpay payment order upstream. Never falling back to sandbox.',
+          code: 'GATEWAY_UPSTREAM_ERROR',
+        });
+      }
+      orderId = rzpOrderJson.id;
+
+      if (payChannel === 'upi_qr') {
+        const qrResp = await fetch(`${gw.apiBase}/payments/qr_codes`, {
+          method: 'POST',
+          headers: { Authorization: authHdr, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'upi_qr',
+            name: 'Rider X Wallet',
+            usage: 'single_use',
+            fixed_amount: true,
+            payment_amount: amtPaise,
+            description: `Rider X Wallet Deposit (${orderId})`,
+            notes: { order_id: orderId, user_id: currentUser.id },
+          }),
+        }).catch(() => null);
+        if (qrResp && qrResp.ok) {
+          const qrJson = (await qrResp.json()) as { image_url?: string };
+          if (qrJson.image_url) qrImageUrl = qrJson.image_url;
+        }
+      }
+    } else {
+      orderId = `order_rx_sbx_${crypto.randomBytes(6).toString('hex')}`;
+    }
+
     db.next_ids.recharge = db.next_ids.recharge || 1;
     db.next_ids.wallet_tx = db.next_ids.wallet_tx || 1;
     const now = new Date();
-    const orderId = `order_rx_sbx_${crypto.randomBytes(6).toString('hex')}`;
     const rid = db.next_ids.recharge++;
-    const upiUri = makeUpiUri(orderId, amtPaise);
     const rec: StoredWalletRecharge = {
       id: rid,
       user_id: currentUser.id,
       amount: amtPaise / 100,
       amount_paise: amtPaise,
       currency: 'INR',
-      provider: 'razorpay_sandbox',
+      provider: providerUsed,
       payment_channel: payChannel,
       upi_id: upiId,
-      upi_intent_uri: upiUri,
+      upi_intent_uri: '',
+      qr_image_url: qrImageUrl,
       gateway_order_id: orderId,
       gateway_payment_id: '',
-      status: 'pending',
+      status: initialStatus,
       idempotency_key: idemKey || undefined,
       failure_reason: '',
       expires_at: new Date(now.getTime() + 15 * 60000).toISOString(),
@@ -2066,12 +2389,31 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       currency: 'INR',
       payment_channel: payChannel,
       upi_id: upiId,
-      upi_intent_uri: upiUri,
-      status: 'pending',
-      provider: 'razorpay_sandbox',
-      mode: 'sandbox',
-      key_id: '',
+      upi_intent_uri: '',
+      qr_image_url: qrImageUrl,
+      status: initialStatus,
+      payment_state: paymentStateFromStatus(initialStatus),
+      provider: providerUsed,
+      mode: gw.mode,
+      key_id: gw.live_ready ? gw.keyId : '',
       expires_at: rec.expires_at,
+    });
+  }
+
+  const upiPendingMatch = path.match(/^\/passenger\/wallet\/recharges\/([^/]+)\/pending$/);
+  if (method === 'POST' && upiPendingMatch) {
+    const orderId = decodeURIComponent(upiPendingMatch[1]);
+    const rec = (db.recharges || []).find((r) => r.gateway_order_id === orderId);
+    if (!rec) return json(404, { error: 'Recharge order not found.' });
+    if (rec.user_id !== currentUser.id && currentUser.role !== 'admin') return json(403, { error: 'Forbidden' });
+    if (rec.status === 'created') {
+      rec.status = 'pending';
+      await saveDb(db);
+    }
+    return json(200, {
+      order_id: orderId,
+      status: rec.status,
+      payment_state: paymentStateFromStatus(rec.status),
     });
   }
 
@@ -2084,19 +2426,38 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     if (rec.user_id !== currentUser.id && currentUser.role !== 'admin') {
       return json(403, { error: 'Forbidden' });
     }
-    if (rec.status === 'pending' && Date.now() > Date.parse(rec.expires_at)) {
-      rec.status = 'expired';
-      rec.failure_reason = 'UPI order window expired';
-      const ptx = (db.wallet_txs || []).find((t) => t.recharge_id === rec.id && t.status === 'pending');
-      if (ptx) {
-        ptx.status = 'cancelled';
-        ptx.description = 'UPI Recharge expired';
-      }
+    const gw = resolveGatewayConfig();
+    if ((rec.status === 'created' || rec.status === 'pending') && Date.now() > Date.parse(rec.expires_at)) {
+      settleWalletRecharge(rec, currentUser, 'expired', '', 'UPI order window expired');
       await saveDb(db);
+    } else if ((rec.status === 'created' || rec.status === 'pending') && gw.mode === 'live') {
+      const authHdr = `Basic ${Buffer.from(`${gw.keyId}:${gw.keySecret}`).toString('base64')}`;
+      const rzpListResp = await fetch(`${gw.apiBase}/orders/${orderId}/payments`, {
+        headers: { Authorization: authHdr },
+      }).catch(() => null);
+      if (rzpListResp && rzpListResp.ok) {
+        const listJson = (await rzpListResp.json()) as {
+          items?: { id: string; status: string; amount: number; currency: string; error_description?: string }[];
+        };
+        const captured = (listJson.items || []).find(
+          (p) => p.status === 'captured' && p.amount === rec.amount_paise && p.currency === rec.currency && p.id,
+        );
+        if (captured) {
+          settleWalletRecharge(rec, currentUser, 'paid', captured.id);
+          await saveDb(db);
+        } else {
+          const failed = (listJson.items || []).find((p) => p.status === 'failed');
+          if (failed) {
+            settleWalletRecharge(rec, currentUser, 'failed', failed.id || '', failed.error_description || 'Razorpay payment failed');
+            await saveDb(db);
+          }
+        }
+      }
     }
     return json(200, {
       order_id: rec.gateway_order_id,
       status: rec.status,
+      payment_state: paymentStateFromStatus(rec.status),
       payment_channel: rec.payment_channel || 'gateway',
       upi_id: rec.upi_id || '',
       payment_id: rec.gateway_payment_id || '',
@@ -2106,9 +2467,16 @@ export default async (req: Request, _context: Context): Promise<Response> => {
   }
 
   if (method === 'POST' && (path === '/passenger/wallet/recharges/verify' || path === '/passenger/wallet/recharges/sandbox-complete')) {
+    const gw = resolveGatewayConfig();
+    const isSandboxRoute = path.endsWith('/sandbox-complete');
+    if (isSandboxRoute && gw.mode !== 'sandbox') {
+      return json(403, { error: 'Sandbox completion is disabled outside sandbox mode.', code: 'SANDBOX_DISABLED' });
+    }
+    if (!gw.configured) {
+      return json(503, { error: gw.block_reason, code: 'GATEWAY_NOT_CONFIGURED' });
+    }
     const body = await readJsonBody(req);
     const orderId = String(body.order_id || '').trim();
-    const isSandboxRoute = path.endsWith('/sandbox-complete');
     const outcome = String(body.outcome || (isSandboxRoute ? 'paid' : 'verify')).toLowerCase();
 
     db.recharges = db.recharges || [];
@@ -2122,77 +2490,99 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       return json(200, {
         already_processed: true,
         status: 'paid',
+        payment_state: 'SUCCESSFUL',
         balance: currentUser.wallet_balance,
         balance_paise: Math.round(currentUser.wallet_balance * 100),
       });
     }
 
-    const gwSecret = process.env.RIDERX_RAZORPAY_KEY_SECRET || JWT_SECRET;
     let payId = String(body.payment_id || '').trim();
     let sig = String(body.signature || '').trim();
 
-    if (isSandboxRoute) {
-      if (process.env.RIDERX_RAZORPAY_KEY_ID && process.env.RIDERX_RAZORPAY_KEY_SECRET) {
-        return json(403, { error: 'Sandbox completion disabled in live mode.' });
-      }
-      if (outcome === 'paid') {
-        payId = `pay_sbx_${crypto.randomBytes(6).toString('hex')}`;
-        sig = crypto.createHmac('sha256', gwSecret).update(`${orderId}|${payId}`).digest('hex');
-      }
+    if (isSandboxRoute && outcome === 'paid') {
+      payId = `pay_sbx_${crypto.randomBytes(6).toString('hex')}`;
+      sig = crypto.createHmac('sha256', gw.keySecret).update(`${orderId}|${payId}`).digest('hex');
     }
 
     if (outcome === 'failed' || outcome === 'cancelled') {
-      rec.status = outcome;
-      rec.failure_reason = String(body.failure_reason || `Payment ${outcome}`);
-      const ptx = db.wallet_txs.find((t) => t.recharge_id === rec.id && t.status === 'pending');
-      if (ptx) {
-        ptx.status = outcome;
-        ptx.description = `Wallet Recharge ${outcome}`;
-      }
+      settleWalletRecharge(rec, currentUser, outcome, payId, String(body.failure_reason || `Payment ${outcome}`));
       await saveDb(db);
       return json(200, {
-        status: outcome,
+        status: rec.status,
+        payment_state: 'FAILED',
         balance: currentUser.wallet_balance,
         balance_paise: Math.round(currentUser.wallet_balance * 100),
       });
     }
 
-    const expectedSig = crypto.createHmac('sha256', gwSecret).update(`${orderId}|${payId}`).digest('hex');
-    if (!payId || !sig || sig !== expectedSig) {
-      rec.status = 'failed';
-      rec.failure_reason = 'Payment signature verification failed';
-      const ptx = db.wallet_txs.find((t) => t.recharge_id === rec.id && t.status === 'pending');
-      if (ptx) {
-        ptx.status = 'failed';
-        ptx.description = 'Wallet Recharge failed verification';
-      }
+    const expectedSig = crypto.createHmac('sha256', gw.keySecret).update(`${orderId}|${payId}`).digest('hex');
+    if (!payId || !sig || !safeEqHex(expectedSig, sig)) {
+      settleWalletRecharge(rec, currentUser, 'failed', payId, 'Payment signature verification failed');
       await saveDb(db);
-      return json(400, { error: 'Invalid payment signature. Wallet was not credited.', code: 'INVALID_PAYMENT_SIGNATURE' });
+      return json(400, {
+        error: 'Invalid payment signature. Wallet was not credited.',
+        code: 'INVALID_PAYMENT_SIGNATURE',
+        status: 'failed',
+        payment_state: 'FAILED',
+      });
     }
 
-    rec.status = 'paid';
-    rec.gateway_payment_id = payId;
-    rec.verified_at = new Date().toISOString();
-    const nextPaise = Math.round(currentUser.wallet_balance * 100) + rec.amount_paise;
-    currentUser.wallet_balance = nextPaise / 100;
-    const ptx = db.wallet_txs.find((t) => t.recharge_id === rec.id && t.status === 'pending');
-    if (ptx) {
-      ptx.status = 'completed';
-      ptx.balance_after = currentUser.wallet_balance;
-      ptx.gateway_ref = payId;
-      ptx.description = rec.upi_id
-        ? `UPI Recharge Settled (${rec.upi_id} • ${payId})`
-        : rec.payment_channel?.startsWith('upi')
-        ? `UPI Recharge Settled (${payId})`
-        : `Wallet Recharge Settled (${payId})`;
+    // Trusted upstream Razorpay GET /payments/{id} verification in live mode
+    if (gw.mode === 'live') {
+      const authHdr = `Basic ${Buffer.from(`${gw.keyId}:${gw.keySecret}`).toString('base64')}`;
+      const upResp = await fetch(`${gw.apiBase}/payments/${encodeURIComponent(payId)}`, {
+        headers: { Authorization: authHdr },
+      }).catch(() => null);
+      if (!upResp || !upResp.ok) {
+        return json(502, {
+          error: 'Could not confirm payment capture with Razorpay servers. Keeping order PENDING.',
+          code: 'GATEWAY_VERIFICATION_UNREACHABLE',
+          payment_state: 'PENDING',
+        });
+      }
+      const upPay = (await upResp.json()) as { status?: string; order_id?: string; amount?: number; currency?: string };
+      if (upPay.order_id !== orderId || upPay.amount !== rec.amount_paise || upPay.currency !== rec.currency) {
+        settleWalletRecharge(rec, currentUser, 'failed', payId, 'Upstream order/amount/currency mismatch');
+        await saveDb(db);
+        return json(400, {
+          error: 'Payment details mismatch with Razorpay order. Wallet was not credited.',
+          code: 'PAYMENT_MISMATCH',
+          status: 'failed',
+          payment_state: 'FAILED',
+        });
+      }
+      if (upPay.status === 'created' || upPay.status === 'authorized') {
+        rec.status = 'pending';
+        rec.gateway_payment_id = payId;
+        await saveDb(db);
+        return json(409, {
+          error: `Payment is not captured yet (${upPay.status}).`,
+          code: 'PAYMENT_NOT_CAPTURED',
+          status: 'pending',
+          payment_state: 'PENDING',
+        });
+      }
+      if (upPay.status !== 'captured') {
+        settleWalletRecharge(rec, currentUser, 'failed', payId, `Upstream payment status: ${upPay.status || 'unknown'}`);
+        await saveDb(db);
+        return json(400, {
+          error: `Razorpay payment failed (${upPay.status}). Wallet was not credited.`,
+          code: 'GATEWAY_PAYMENT_FAILED',
+          status: 'failed',
+          payment_state: 'FAILED',
+        });
+      }
     }
+
+    const res = settleWalletRecharge(rec, currentUser, 'paid', payId);
     await saveDb(db);
     return json(200, {
-      already_processed: false,
+      already_processed: res.already_processed,
       status: 'paid',
+      payment_state: 'SUCCESSFUL',
       payment_id: payId,
       balance: currentUser.wallet_balance,
-      balance_paise: nextPaise,
+      balance_paise: res.balance_paise,
     });
   }
 

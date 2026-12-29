@@ -166,6 +166,15 @@ void test_wallet_paise_gateway_and_refunds() {
     auto r4 = riderx::services::evaluate_cancellation_refund(43000, "RIDE_STARTED", 600);
     assert(!r4.eligible && r4.refund_paise == 0);
 
+    // Normalized payment states: CREATED, PENDING, SUCCESSFUL, FAILED
+    assert(riderx::services::normalize_payment_state("created") == "CREATED");
+    assert(riderx::services::normalize_payment_state("pending") == "PENDING");
+    assert(riderx::services::normalize_payment_state("paid") == "SUCCESSFUL");
+    assert(riderx::services::normalize_payment_state("completed") == "SUCCESSFUL");
+    assert(riderx::services::normalize_payment_state("failed") == "FAILED");
+    assert(riderx::services::normalize_payment_state("cancelled") == "FAILED");
+    assert(riderx::services::normalize_payment_state("expired") == "FAILED");
+
     std::cout << "[PASS] test_wallet_paise_gateway_and_refunds\n";
 }
 

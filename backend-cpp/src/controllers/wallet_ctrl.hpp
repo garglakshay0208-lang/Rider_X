@@ -101,9 +101,6 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 });
             }
 
-            std::string vpa = !ctx.config.merchant_upi_vpa.empty()
-                ? ctx.config.merchant_upi_vpa
-                : (ctx.config.payment_mode == "sandbox" ? "riderx.sandbox@okaxis" : "");
             auto recs = tx.exec(
                 "SELECT id, gateway_order_id, gateway_payment_id, amount_paise, currency, provider, payment_channel, upi_id, status, failure_reason, expires_at, verified_at, created_at "
                 "FROM wallet_recharges WHERE user_id = $1 ORDER BY created_at DESC LIMIT 15",
@@ -113,11 +110,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             for (const auto& r : recs) {
                 int64_t ap = r["amount_paise"].as<int64_t>();
                 std::string oid = r["gateway_order_id"].as<std::string>();
-                std::string amt_s = std::to_string(riderx::services::paise_to_inr(ap));
-                amt_s = amt_s.substr(0, amt_s.find('.') + 3);
-                std::string uri = (vpa.empty() || r["status"].as<std::string>() != "pending")
-                    ? ""
-                    : ("upi://pay?pa=" + vpa + "&pn=RiderX%20Wallet&am=" + amt_s + "&cu=INR&tr=" + oid + "&tn=Wallet%20Recharge");
+                std::string rst = r["status"].as<std::string>();
                 rec_arr.push_back({
                     {"id", r["id"].as<int>()},
                     {"gateway_order_id", oid},
@@ -128,8 +121,10 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                     {"provider", r["provider"].as<std::string>()},
                     {"payment_channel", r["payment_channel"].as<std::string>()},
                     {"upi_id", r["upi_id"].as<std::string>()},
-                    {"upi_intent_uri", uri},
-                    {"status", r["status"].as<std::string>()},
+                    {"upi_intent_uri", ""},
+                    {"qr_image_url", ""},
+                    {"status", rst},
+                    {"payment_state", riderx::services::normalize_payment_state(rst)},
                     {"failure_reason", r["failure_reason"].as<std::string>()},
                     {"expires_at", r["expires_at"].as<std::string>()},
                     {"verified_at", r["verified_at"].is_null() ? "" : r["verified_at"].as<std::string>()},
@@ -143,7 +138,9 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             int pending_cnt = agg[0]["pending_recharges"].as<int>();
             tx.commit();
 
-            bool gw_configured = (ctx.config.payment_mode != "disabled");
+            bool gw_configured = (ctx.config.payment_mode == "live" || ctx.config.payment_mode == "sandbox");
+            bool live_ready = (ctx.config.payment_mode == "live");
+            std::string gw_provider = live_ready ? "razorpay" : (ctx.config.payment_mode == "sandbox" ? "razorpay_sandbox" : "unconfigured");
             return riderx::middleware::json_res(200, {
                 {"balance", riderx::services::paise_to_inr(lw.balance_paise)},
                 {"balance_paise", lw.balance_paise},
@@ -162,11 +159,15 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                     {"pending_recharges_count", pending_cnt}
                 }},
                 {"gateway", {
-                    {"provider", "razorpay"},
+                    {"provider", gw_provider},
                     {"mode", ctx.config.payment_mode},
                     {"configured", gw_configured},
-                    {"checkout_key_id", gw_configured ? ctx.config.razorpay_key_id : ""},
+                    {"live_ready", live_ready},
+                    {"regulatory_approved", ctx.config.wallet_live_approved},
+                    {"block_reason", ctx.config.payment_block_reason},
+                    {"checkout_key_id", live_ready ? ctx.config.razorpay_key_id : ""},
                     {"webhook_enabled", !ctx.config.razorpay_webhook_secret.empty()},
+                    {"merchant_vpa_configured", !ctx.config.merchant_upi_vpa.empty()},
                     {"presets_inr", {100, 500, 1000, 2000}}
                 }},
                 {"transactions", arr},
@@ -192,10 +193,13 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
     CROW_ROUTE(app, "/api/passenger/wallet/recharges").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
-        if (ctx.config.payment_mode == "disabled") {
+        if (ctx.config.payment_mode == "disabled" || ctx.config.payment_mode == "live_blocked") {
             return riderx::middleware::json_res(503, {
-                {"error", "Payment gateway credentials (RIDERX_RAZORPAY_KEY_ID / RIDERX_RAZORPAY_KEY_SECRET or sandbox RIDERX_PAYMENT_WEBHOOK_SECRET) are not configured. Wallet top-up requires merchant verification."},
-                {"code", "GATEWAY_NOT_CONFIGURED"}
+                {"error", ctx.config.payment_block_reason.empty()
+                    ? "Payment gateway credentials and regulatory approval are not configured for wallet deposits."
+                    : ctx.config.payment_block_reason},
+                {"code", ctx.config.payment_mode == "live_blocked" ? "LIVE_PAYMENT_BLOCKED" : "GATEWAY_NOT_CONFIGURED"},
+                {"mode", ctx.config.payment_mode}
             });
         }
         try {
@@ -207,7 +211,9 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             }
 
             std::string pay_channel = riderx::validators::to_lower(riderx::validators::trim(body.value("payment_channel", "gateway")));
-            if (pay_channel != "upi_id" && pay_channel != "upi_qr" && pay_channel != "upi_app" && pay_channel != "gateway") {
+            if (pay_channel != "upi_id" && pay_channel != "upi_qr" && pay_channel != "upi_intent" &&
+                pay_channel != "upi_app" && pay_channel != "gpay" && pay_channel != "phonepe" &&
+                pay_channel != "bhim" && pay_channel != "card" && pay_channel != "netbanking" && pay_channel != "gateway") {
                 pay_channel = "gateway";
             }
             std::string upi_id = riderx::validators::to_lower(riderx::validators::trim(body.value("upi_id", "")));
@@ -218,6 +224,8 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 });
             }
 
+            bool defer_open = body.value("defer_open", false);
+            std::string initial_status = defer_open ? "created" : "pending";
             std::string idem_key = req.get_header_value("Idempotency-Key");
             if (idem_key.empty()) idem_key = riderx::validators::trim(body.value("idempotency_key", ""));
 
@@ -232,12 +240,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 if (!prev.empty()) {
                     std::string oid = prev[0]["gateway_order_id"].as<std::string>();
                     int64_t ap = prev[0]["amount_paise"].as<int64_t>();
-                    std::string vpa = !ctx.config.merchant_upi_vpa.empty()
-                        ? ctx.config.merchant_upi_vpa
-                        : (ctx.config.payment_mode == "sandbox" ? "riderx.sandbox@okaxis" : "");
-                    std::string uri = vpa.empty()
-                        ? ""
-                        : ("upi://pay?pa=" + vpa + "&pn=RiderX%20Wallet&am=" + std::to_string(riderx::services::paise_to_inr(ap)).substr(0, std::to_string(riderx::services::paise_to_inr(ap)).find('.') + 3) + "&cu=INR&tr=" + oid + "&tn=Wallet%20Topup");
+                    std::string pst = prev[0]["status"].as<std::string>();
                     tx.commit();
                     return riderx::middleware::json_res(200, {
                         {"idempotent_replay", true},
@@ -248,10 +251,12 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                         {"currency", "INR"},
                         {"payment_channel", prev[0]["payment_channel"].as<std::string>()},
                         {"upi_id", prev[0]["upi_id"].as<std::string>()},
-                        {"upi_intent_uri", uri},
-                        {"status", prev[0]["status"].as<std::string>()},
+                        {"upi_intent_uri", ""},
+                        {"qr_image_url", ""},
+                        {"status", pst},
+                        {"payment_state", riderx::services::normalize_payment_state(pst)},
                         {"mode", ctx.config.payment_mode},
-                        {"key_id", ctx.config.razorpay_key_id},
+                        {"key_id", ctx.config.payment_mode == "live" ? ctx.config.razorpay_key_id : ""},
                         {"expires_at", prev[0]["expires_at"].as<std::string>()}
                     });
                 }
@@ -260,28 +265,58 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             auto lw = riderx::services::lock_and_sync_wallet(tx, claims->user_id);
 
             std::string order_id;
-            std::string provider_used = "razorpay";
-            if (!ctx.config.razorpay_key_id.empty() && !ctx.config.razorpay_key_secret.empty()) {
+            std::string qr_image_url;
+            std::string provider_used;
+            if (ctx.config.payment_mode == "live") {
+                provider_used = "razorpay";
                 auto rzp_res = riderx::http::post_json_basic_auth(
-                    "https://api.razorpay.com/v1/orders",
+                    ctx.config.razorpay_api_base + "/orders",
                     ctx.config.razorpay_key_id,
                     ctx.config.razorpay_key_secret,
                     {
                         {"amount", amt_paise},
                         {"currency", "INR"},
+                        {"payment_capture", 1},
                         {"receipt", "rxw_" + std::to_string(claims->user_id) + "_" + riderx::security::random_hex(4)},
-                        {"notes", {{"user_id", claims->user_id}, {"purpose", "riderx_wallet_recharge"}, {"channel", pay_channel}, {"upi_id", upi_id}}}
+                        {"notes", {
+                            {"user_id", claims->user_id},
+                            {"purpose", "riderx_wallet_recharge"},
+                            {"channel", pay_channel},
+                            {"upi_id", upi_id},
+                            {"merchant_vpa", ctx.config.merchant_upi_vpa}
+                        }}
                     }
                 );
-                if (rzp_res && rzp_res->contains("id")) {
-                    order_id = rzp_res->at("id").get<std::string>();
-                } else if (ctx.config.payment_mode == "live") {
-                    return riderx::middleware::json_res(502, {{"error", "Unable to create Razorpay order upstream."}, {"code", "GATEWAY_UPSTREAM_ERROR"}});
+                if (!rzp_res || !rzp_res->contains("id") || rzp_res->at("id").get<std::string>().empty()) {
+                    riderx::logger::error("razorpay_order_create_failed", {{"user_id", claims->user_id}, {"amount_paise", amt_paise}});
+                    return riderx::middleware::json_res(502, {
+                        {"error", "Unable to create genuine Razorpay payment order. Never falling back to sandbox."},
+                        {"code", "GATEWAY_UPSTREAM_ERROR"}
+                    });
                 }
-            }
+                order_id = rzp_res->at("id").get<std::string>();
 
-            if (order_id.empty()) {
-                // Sandbox/local HMAC order ID when live Razorpay API keys are not enabled
+                if (pay_channel == "upi_qr") {
+                    auto qr_res = riderx::http::post_json_basic_auth(
+                        ctx.config.razorpay_api_base + "/payments/qr_codes",
+                        ctx.config.razorpay_key_id,
+                        ctx.config.razorpay_key_secret,
+                        {
+                            {"type", "upi_qr"},
+                            {"name", "Rider X Wallet"},
+                            {"usage", "single_use"},
+                            {"fixed_amount", true},
+                            {"payment_amount", amt_paise},
+                            {"description", "Rider X Wallet UPI Deposit (" + order_id + ")"},
+                            {"notes", {{"order_id", order_id}, {"user_id", claims->user_id}}}
+                        }
+                    );
+                    if (qr_res && qr_res->contains("image_url") && qr_res->at("image_url").is_string()) {
+                        qr_image_url = qr_res->at("image_url").get<std::string>();
+                    }
+                }
+            } else {
+                // Explicit sandbox test mode (never live, never generates fake UPI QR)
                 order_id = "order_rx_sbx_" + riderx::security::random_hex(6);
                 provider_used = "razorpay_sandbox";
             }
@@ -289,9 +324,9 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             auto ins = tx.exec(
                 "INSERT INTO wallet_recharges "
                 "(user_id, wallet_id, amount_paise, currency, provider, payment_channel, upi_id, gateway_order_id, status, idempotency_key, expires_at) "
-                "VALUES ($1, $2, $3, 'INR', $4, $5, $6, $7, 'pending', NULLIF($8,''), NOW() + INTERVAL '15 minutes') "
+                "VALUES ($1, $2, $3, 'INR', $4, $5, $6, $7, $8, NULLIF($9,''), NOW() + INTERVAL '15 minutes') "
                 "RETURNING id, expires_at",
-                pqxx::params{claims->user_id, lw.wallet_id, amt_paise, provider_used, pay_channel, upi_id, order_id, idem_key}
+                pqxx::params{claims->user_id, lw.wallet_id, amt_paise, provider_used, pay_channel, upi_id, order_id, initial_status, idem_key}
             );
             int rid = ins[0]["id"].as<int>();
             std::string exp_at = ins[0]["expires_at"].as<std::string>();
@@ -300,7 +335,6 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 ? ("UPI Recharge Pending (" + upi_id + ")")
                 : (pay_channel.rfind("upi", 0) == 0 ? ("UPI Recharge Pending (" + order_id + ")") : ("Wallet Recharge Pending (" + order_id + ")"));
 
-            // Record pending ledger item for transparent User TX History without altering balance_paise
             tx.exec(
                 "INSERT INTO wallet_transactions "
                 "(wallet_id, recharge_id, tx_type, category, balance_bucket, status, amount, amount_paise, "
@@ -315,15 +349,6 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             );
             tx.commit();
 
-            std::string vpa = !ctx.config.merchant_upi_vpa.empty()
-                ? ctx.config.merchant_upi_vpa
-                : (ctx.config.payment_mode == "sandbox" ? "riderx.sandbox@okaxis" : "");
-            std::string amt_str = std::to_string(riderx::services::paise_to_inr(amt_paise));
-            amt_str = amt_str.substr(0, amt_str.find('.') + 3);
-            std::string upi_uri = vpa.empty()
-                ? ""
-                : ("upi://pay?pa=" + vpa + "&pn=RiderX%20Wallet&am=" + amt_str + "&cu=INR&tr=" + order_id + "&tn=Wallet%20Recharge");
-
             return riderx::middleware::json_res(201, {
                 {"recharge_id", rid},
                 {"order_id", order_id},
@@ -332,11 +357,13 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 {"currency", "INR"},
                 {"payment_channel", pay_channel},
                 {"upi_id", upi_id},
-                {"upi_intent_uri", upi_uri},
-                {"status", "pending"},
+                {"upi_intent_uri", ""},
+                {"qr_image_url", qr_image_url},
+                {"status", initial_status},
+                {"payment_state", riderx::services::normalize_payment_state(initial_status)},
                 {"provider", provider_used},
                 {"mode", ctx.config.payment_mode},
-                {"key_id", ctx.config.razorpay_key_id},
+                {"key_id", ctx.config.payment_mode == "live" ? ctx.config.razorpay_key_id : ""},
                 {"expires_at", exp_at}
             });
         } catch (const std::exception& ex) {
@@ -344,7 +371,31 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
         }
     });
 
-    // 3b. LIVE ORDER & UPI STATUS CHECK (Enables automatic wallet update while viewing Wallet)
+    // 3a. TRANSITION CREATED ORDER TO PENDING WHEN CHECKOUT OPENS
+    CROW_ROUTE(app, "/api/passenger/wallet/recharges/<string>/pending").methods(crow::HTTPMethod::Post)([&](const crow::request& req, const std::string& order_id) {
+        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        auto lease = ctx.pool->acquire();
+        pqxx::work tx(lease.get());
+        auto r = tx.exec("SELECT user_id, status FROM wallet_recharges WHERE gateway_order_id = $1 FOR UPDATE", pqxx::params{order_id});
+        if (r.empty()) return riderx::middleware::json_res(404, {{"error", "Recharge order not found."}});
+        if (r[0]["user_id"].as<int>() != claims->user_id && claims->role != "admin") {
+            return riderx::middleware::json_res(403, {{"error", "Forbidden"}});
+        }
+        std::string st = r[0]["status"].as<std::string>();
+        if (st == "created") {
+            tx.exec("UPDATE wallet_recharges SET status = 'pending', updated_at = NOW() WHERE gateway_order_id = $1", pqxx::params{order_id});
+            st = "pending";
+        }
+        tx.commit();
+        return riderx::middleware::json_res(200, {
+            {"order_id", order_id},
+            {"status", st},
+            {"payment_state", riderx::services::normalize_payment_state(st)}
+        });
+    });
+
+    // 3b. TRUSTED PAYMENT STATUS CHECK (In Live Mode queries Razorpay GET /orders/<id>/payments before settling!)
     CROW_ROUTE(app, "/api/passenger/wallet/recharges/<string>/status").methods(crow::HTTPMethod::Get)([&](const crow::request& req, const std::string& order_id) {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
@@ -352,7 +403,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
             auto r = tx.exec(
-                "SELECT id, user_id, amount_paise, payment_channel, upi_id, gateway_payment_id, status, expires_at < NOW() AS is_expired, verified_at "
+                "SELECT id, user_id, amount_paise, currency, payment_channel, upi_id, gateway_payment_id, status, expires_at < NOW() AS is_expired, verified_at "
                 "FROM wallet_recharges WHERE gateway_order_id = $1 FOR UPDATE",
                 pqxx::params{order_id}
             );
@@ -360,19 +411,58 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             if (r[0]["user_id"].as<int>() != claims->user_id && claims->role != "admin") {
                 return riderx::middleware::json_res(403, {{"error", "Forbidden"}});
             }
+            int owner_uid = r[0]["user_id"].as<int>();
+            int64_t expected_paise = r[0]["amount_paise"].as<int64_t>();
+            std::string expected_curr = r[0]["currency"].as<std::string>();
             std::string st = r[0]["status"].as<std::string>();
-            if (st == "pending" && r[0]["is_expired"].as<bool>()) {
+            std::string pay_id = r[0]["gateway_payment_id"].as<std::string>();
+
+            if ((st == "created" || st == "pending") && r[0]["is_expired"].as<bool>()) {
                 auto exp_res = riderx::services::settle_recharge_order(tx, order_id, "", "", "expired", "UPI order window expired");
                 st = exp_res.status;
+            } else if ((st == "created" || st == "pending") && ctx.config.payment_mode == "live") {
+                auto rzp_payments = riderx::http::get_json_basic_auth(
+                    ctx.config.razorpay_api_base + "/orders/" + order_id + "/payments",
+                    ctx.config.razorpay_key_id,
+                    ctx.config.razorpay_key_secret
+                );
+                if (rzp_payments && rzp_payments->contains("items") && rzp_payments->at("items").is_array()) {
+                    bool saw_captured = false;
+                    bool saw_failed = false;
+                    std::string fail_desc = "Razorpay payment failed";
+                    for (const auto& item : rzp_payments->at("items")) {
+                        std::string p_st = item.value("status", "");
+                        int64_t p_amt = item.value("amount", int64_t{0});
+                        std::string p_cur = item.value("currency", "");
+                        std::string pid = item.value("id", "");
+                        if (p_st == "captured" && p_amt == expected_paise && p_cur == expected_curr && !pid.empty()) {
+                            auto sres = riderx::services::settle_recharge_order(tx, order_id, pid, "", "paid", "");
+                            st = sres.status;
+                            pay_id = pid;
+                            saw_captured = true;
+                            break;
+                        } else if (p_st == "failed") {
+                            saw_failed = true;
+                            if (item.contains("error_description") && item["error_description"].is_string()) {
+                                fail_desc = item["error_description"].get<std::string>();
+                            }
+                        }
+                    }
+                    if (!saw_captured && saw_failed) {
+                        auto fres = riderx::services::settle_recharge_order(tx, order_id, "", "", "failed", fail_desc);
+                        st = fres.status;
+                    }
+                }
             }
-            auto lw = riderx::services::lock_and_sync_wallet(tx, claims->user_id);
+            auto lw = riderx::services::lock_and_sync_wallet(tx, owner_uid);
             tx.commit();
             return riderx::middleware::json_res(200, {
                 {"order_id", order_id},
                 {"status", st},
+                {"payment_state", riderx::services::normalize_payment_state(st)},
                 {"payment_channel", r[0]["payment_channel"].as<std::string>()},
                 {"upi_id", r[0]["upi_id"].as<std::string>()},
-                {"payment_id", r[0]["gateway_payment_id"].as<std::string>()},
+                {"payment_id", pay_id},
                 {"balance", riderx::services::paise_to_inr(lw.balance_paise)},
                 {"balance_paise", lw.balance_paise}
             });
@@ -381,10 +471,13 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
         }
     });
 
-    // 4. VERIFY PAYMENT SIGNATURE OR RECORD FAILED/CANCELLED GATEWAY OUTCOME
+    // 4. VERIFY PAYMENT SIGNATURE + TRUSTED UPSTREAM RAZORPAY CAPTURE CHECK (Or Record Failure)
     CROW_ROUTE(app, "/api/passenger/wallet/recharges/verify").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
         auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
+        if (ctx.config.payment_mode == "disabled" || ctx.config.payment_mode == "live_blocked") {
+            return riderx::middleware::json_res(503, {{"error", "Payment gateway is not active for verification."}, {"code", "GATEWAY_NOT_CONFIGURED"}});
+        }
         try {
             auto body = nlohmann::json::parse(req.body);
             std::string order_id = riderx::validators::trim(body.at("order_id").get<std::string>());
@@ -397,7 +490,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             pqxx::work tx(lease.get());
 
             auto r = tx.exec(
-                "SELECT id, user_id, amount_paise, status, expires_at < NOW() AS is_expired "
+                "SELECT id, user_id, amount_paise, currency, status, expires_at < NOW() AS is_expired "
                 "FROM wallet_recharges WHERE gateway_order_id = $1 FOR UPDATE",
                 pqxx::params{order_id}
             );
@@ -407,12 +500,16 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             }
 
             std::string cur_status = r[0]["status"].as<std::string>();
+            int64_t expected_paise = r[0]["amount_paise"].as<int64_t>();
+            std::string expected_curr = r[0]["currency"].as<std::string>();
+
             if (cur_status == "paid") {
                 auto lw = riderx::services::lock_and_sync_wallet(tx, claims->user_id);
                 tx.commit();
                 return riderx::middleware::json_res(200, {
                     {"already_processed", true},
                     {"status", "paid"},
+                    {"payment_state", "SUCCESSFUL"},
                     {"balance", riderx::services::paise_to_inr(lw.balance_paise)},
                     {"balance_paise", lw.balance_paise}
                 });
@@ -426,6 +523,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 tx.commit();
                 return riderx::middleware::json_res(200, {
                     {"status", res.status},
+                    {"payment_state", "FAILED"},
                     {"balance", riderx::services::paise_to_inr(res.balance_paise)},
                     {"balance_paise", res.balance_paise}
                 });
@@ -434,10 +532,9 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             if (r[0]["is_expired"].as<bool>()) {
                 auto res = riderx::services::settle_recharge_order(tx, order_id, "", "", "expired", "Order validity window elapsed");
                 tx.commit();
-                return riderx::middleware::json_res(400, {{"error", "Recharge order expired."}, {"status", res.status}});
+                return riderx::middleware::json_res(400, {{"error", "Recharge order expired."}, {"status", res.status}, {"payment_state", "FAILED"}});
             }
 
-            // Never trust client status! Cryptographic HMAC-SHA256 verification required.
             std::string signing_secret = !ctx.config.razorpay_key_secret.empty()
                 ? ctx.config.razorpay_key_secret
                 : (ctx.config.payment_mode == "sandbox" ? ctx.config.razorpay_webhook_secret : "");
@@ -452,8 +549,64 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 return riderx::middleware::json_res(400, {
                     {"error", "Invalid payment signature. Wallet was not credited."},
                     {"code", "INVALID_PAYMENT_SIGNATURE"},
-                    {"status", res.status}
+                    {"status", res.status},
+                    {"payment_state", "FAILED"}
                 });
+            }
+
+            // Trusted upstream Razorpay GET /payments/{id} verification in live mode
+            if (ctx.config.payment_mode == "live") {
+                auto upstream = riderx::http::get_json_basic_auth(
+                    ctx.config.razorpay_api_base + "/payments/" + payment_id,
+                    ctx.config.razorpay_key_id,
+                    ctx.config.razorpay_key_secret
+                );
+                if (!upstream) {
+                    return riderx::middleware::json_res(502, {
+                        {"error", "Could not verify payment status with Razorpay servers. Keeping order PENDING."},
+                        {"code", "GATEWAY_VERIFICATION_UNREACHABLE"},
+                        {"payment_state", "PENDING"}
+                    });
+                }
+                std::string up_status = upstream->value("status", "");
+                std::string up_order = upstream->value("order_id", "");
+                int64_t up_amount = upstream->value("amount", int64_t{0});
+                std::string up_curr = upstream->value("currency", "");
+                if (up_order != order_id || up_amount != expected_paise || up_curr != expected_curr) {
+                    auto fres = riderx::services::settle_recharge_order(
+                        tx, order_id, payment_id, "", "failed", "Upstream order/amount/currency mismatch"
+                    );
+                    tx.commit();
+                    return riderx::middleware::json_res(400, {
+                        {"error", "Payment details mismatch with Razorpay order. Wallet was not credited."},
+                        {"code", "PAYMENT_MISMATCH"},
+                        {"status", fres.status},
+                        {"payment_state", "FAILED"}
+                    });
+                }
+                if (up_status == "created" || up_status == "authorized") {
+                    tx.exec("UPDATE wallet_recharges SET status = 'pending', gateway_payment_id = $2, updated_at = NOW() WHERE gateway_order_id = $1",
+                            pqxx::params{order_id, payment_id});
+                    tx.commit();
+                    return riderx::middleware::json_res(409, {
+                        {"error", "Payment is not captured yet (" + up_status + "). Wallet awaits final capture."},
+                        {"code", "PAYMENT_NOT_CAPTURED"},
+                        {"status", "pending"},
+                        {"payment_state", "PENDING"}
+                    });
+                }
+                if (up_status != "captured") {
+                    auto fres = riderx::services::settle_recharge_order(
+                        tx, order_id, payment_id, "", "failed", "Upstream payment status: " + up_status
+                    );
+                    tx.commit();
+                    return riderx::middleware::json_res(400, {
+                        {"error", "Razorpay payment failed (" + up_status + "). Wallet was not credited."},
+                        {"code", "GATEWAY_PAYMENT_FAILED"},
+                        {"status", fres.status},
+                        {"payment_state", "FAILED"}
+                    });
+                }
             }
 
             auto res = riderx::services::settle_recharge_order(tx, order_id, payment_id, signature, "paid", "");
@@ -461,6 +614,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             return riderx::middleware::json_res(200, {
                 {"already_processed", res.already_processed},
                 {"status", "paid"},
+                {"payment_state", "SUCCESSFUL"},
                 {"balance", riderx::services::paise_to_inr(res.balance_paise)},
                 {"balance_paise", res.balance_paise}
             });
@@ -520,6 +674,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
             return riderx::middleware::json_res(200, {
                 {"already_processed", res.already_processed},
                 {"status", res.status},
+                {"payment_state", riderx::services::normalize_payment_state(res.status)},
                 {"payment_id", sbx_pay_id},
                 {"balance", riderx::services::paise_to_inr(res.balance_paise)},
                 {"balance_paise", res.balance_paise}
@@ -571,6 +726,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                     {"ok", true},
                     {"already_processed", res.already_processed},
                     {"status", res.status},
+                    {"payment_state", riderx::services::normalize_payment_state(res.status)},
                     {"balance_paise", res.balance_paise}
                 });
             }
@@ -578,7 +734,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
                 std::string reason = pay_ent.value("error_description", "Gateway reported payment failure");
                 auto res = riderx::services::settle_recharge_order(tx, order_id, payment_id, sig, "failed", reason);
                 tx.commit();
-                return riderx::middleware::json_res(200, {{"ok", true}, {"status", res.status}});
+                return riderx::middleware::json_res(200, {{"ok", true}, {"status", res.status}, {"payment_state", "FAILED"}});
             }
             tx.commit();
             return riderx::middleware::json_res(200, {{"ok", true}, {"ignored_event", event}});

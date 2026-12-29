@@ -23,7 +23,10 @@ struct AppConfig {
     std::string razorpay_key_id;
     std::string razorpay_key_secret;
     std::string razorpay_webhook_secret;
-    std::string payment_mode; // "disabled" | "sandbox" | "live"
+    std::string payment_mode; // "disabled" | "sandbox" | "live" | "live_blocked"
+    std::string payment_block_reason;
+    bool wallet_live_approved;
+    std::string razorpay_api_base;
     std::string merchant_upi_vpa;
     std::string admin_bootstrap_secret;
     std::string demo_driver_password;
@@ -47,18 +50,40 @@ struct AppConfig {
         cfg.razorpay_key_id = get_env("RIDERX_RAZORPAY_KEY_ID", "");
         cfg.razorpay_key_secret = get_env("RIDERX_RAZORPAY_KEY_SECRET", "");
         cfg.razorpay_webhook_secret = get_env("RIDERX_RAZORPAY_WEBHOOK_SECRET", cfg.payment_webhook_secret);
+        cfg.wallet_live_approved = get_env("RIDERX_WALLET_LIVE_APPROVED", "false") == "true";
+        std::string custom_rzp_base = get_env("RIDERX_RAZORPAY_API_BASE", "");
+        cfg.razorpay_api_base = (!is_prod && !custom_rzp_base.empty()) ? custom_rzp_base : "https://api.razorpay.com/v1";
 
         std::string raw_pmode = get_env("RIDERX_PAYMENT_MODE", "");
-        if (raw_pmode == "live" && !cfg.razorpay_key_id.empty() && !cfg.razorpay_key_secret.empty()) {
-            cfg.payment_mode = "live";
-        } else if (raw_pmode == "sandbox" && (!cfg.razorpay_key_secret.empty() || !cfg.razorpay_webhook_secret.empty())) {
-            cfg.payment_mode = "sandbox";
-        } else if (!cfg.razorpay_key_id.empty() && !cfg.razorpay_key_secret.empty()) {
-            cfg.payment_mode = (cfg.razorpay_key_id.rfind("rzp_live_", 0) == 0 && is_prod) ? "live" : "sandbox";
-        } else if (!is_prod && !cfg.razorpay_webhook_secret.empty()) {
-            cfg.payment_mode = "sandbox";
+        if (raw_pmode == "live") {
+            if (cfg.razorpay_key_id.empty() || cfg.razorpay_key_secret.empty() || cfg.razorpay_webhook_secret.empty()) {
+                cfg.payment_mode = "live_blocked";
+                cfg.payment_block_reason = "RIDERX_RAZORPAY_KEY_ID, RIDERX_RAZORPAY_KEY_SECRET, and RIDERX_RAZORPAY_WEBHOOK_SECRET must all be configured for live mode.";
+            } else if (!cfg.wallet_live_approved) {
+                cfg.payment_mode = "live_blocked";
+                cfg.payment_block_reason = "Real-money wallet deposits require Indian regulatory & merchant approval (RIDERX_WALLET_LIVE_APPROVED=true).";
+            } else {
+                cfg.payment_mode = "live";
+            }
+        } else if (raw_pmode == "sandbox") {
+            if (is_prod) {
+                cfg.payment_mode = "disabled";
+                cfg.payment_block_reason = "Sandbox mode is disabled in production.";
+            } else if (cfg.razorpay_key_id.rfind("rzp_live_", 0) == 0) {
+                cfg.payment_mode = "disabled";
+                cfg.payment_block_reason = "Live Razorpay keys cannot be used when RIDERX_PAYMENT_MODE=sandbox.";
+            } else if (cfg.razorpay_webhook_secret.empty() && cfg.razorpay_key_secret.empty()) {
+                cfg.payment_mode = "disabled";
+                cfg.payment_block_reason = "Sandbox mode requires RIDERX_RAZORPAY_WEBHOOK_SECRET or RIDERX_RAZORPAY_KEY_SECRET.";
+            } else {
+                cfg.payment_mode = "sandbox";
+            }
+        } else if (raw_pmode == "disabled" || raw_pmode.empty()) {
+            cfg.payment_mode = "disabled";
+            cfg.payment_block_reason = "Wallet deposits are disabled until RIDERX_PAYMENT_MODE, merchant credentials, and regulatory approval are configured.";
         } else {
             cfg.payment_mode = "disabled";
+            cfg.payment_block_reason = "Unrecognized RIDERX_PAYMENT_MODE; deposits disabled for safety.";
         }
         cfg.merchant_upi_vpa = get_env("RIDERX_MERCHANT_UPI_VPA", "");
         cfg.admin_bootstrap_secret = get_env("RIDERX_ADMIN_BOOTSTRAP_SECRET", "");

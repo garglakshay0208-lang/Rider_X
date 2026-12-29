@@ -275,7 +275,7 @@ def run_wallet_suite() -> None:
         assert sbx_order.status_code == 201, sbx_order.text
         sbx_json = sbx_order.json()
         assert sbx_json["upi_id"] == "walletuser@okicici"
-        assert sbx_json["upi_intent_uri"].startswith("upi://pay?pa=")
+        assert sbx_json["upi_intent_uri"] == ""
         sbx_oid = sbx_json["order_id"]
 
         st_check = client.get(f"/api/passenger/wallet/recharges/{sbx_oid}/status", headers=hdr)

@@ -18,24 +18,45 @@ describe('Rider X Wallet UI & Types Contract', () => {
     expect(farePaise - appliedPromo).toBe(34400);
   });
 
-  it('represents gateway disabled state safely without simulated live payments', () => {
+  it('represents gateway disabled & live_blocked states cleanly without silent sandbox switch', () => {
     const wallet: WalletDashboardData = {
       balance: 0,
       balance_paise: 0,
       promo_balance: 0,
       currency: 'INR',
       gateway: {
-        provider: 'razorpay',
-        mode: 'disabled',
+        provider: 'unconfigured',
+        mode: 'live_blocked',
         configured: false,
+        live_ready: false,
+        regulatory_approved: false,
+        block_reason: 'RIDERX_WALLET_LIVE_APPROVED=true required.',
         checkout_key_id: '',
-        webhook_enabled: false,
+        webhook_enabled: true,
         presets_inr: [100, 500, 1000, 2000],
       },
       transactions: [],
-      recharges: [],
+      recharges: [
+        {
+          id: 1,
+          gateway_order_id: 'order_live_1',
+          gateway_payment_id: '',
+          amount: 500,
+          amount_paise: 50000,
+          currency: 'INR',
+          provider: 'razorpay',
+          status: 'created',
+          payment_state: 'CREATED',
+          failure_reason: '',
+          expires_at: '',
+          verified_at: '',
+          created_at: '',
+        },
+      ],
     };
     expect(wallet.gateway?.configured).toBe(false);
+    expect(wallet.gateway?.live_ready).toBe(false);
+    expect(wallet.recharges?.[0]?.payment_state).toBe('CREATED');
     expect(wallet.gateway?.presets_inr).toEqual([100, 500, 1000, 2000]);
   });
 });

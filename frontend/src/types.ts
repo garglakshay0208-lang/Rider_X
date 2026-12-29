@@ -302,7 +302,9 @@ export interface WalletRechargeOrder {
   payment_channel?: string;
   upi_id?: string;
   upi_intent_uri?: string;
+  qr_image_url?: string;
   status: 'created' | 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled';
+  payment_state?: 'CREATED' | 'PENDING' | 'SUCCESSFUL' | 'FAILED';
   failure_reason: string;
   expires_at: string;
   verified_at: string;
@@ -328,10 +330,14 @@ export interface WalletDashboardData {
   };
   gateway?: {
     provider: string;
-    mode: 'disabled' | 'sandbox' | 'live';
+    mode: 'disabled' | 'live_blocked' | 'sandbox' | 'live';
     configured: boolean;
+    live_ready?: boolean;
+    regulatory_approved?: boolean;
+    block_reason?: string;
     checkout_key_id: string;
     webhook_enabled: boolean;
+    merchant_vpa_configured?: boolean;
     presets_inr: number[];
   };
   transactions: WalletTransaction[];
