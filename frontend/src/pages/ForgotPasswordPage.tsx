@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Info, Mail } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Mail } from 'lucide-react';
 import { api } from '../api';
 import { isValidEmail } from '../lib/validation';
 import { PublicNavbar } from '../components/PublicNavbar';
@@ -12,7 +12,6 @@ export const ForgotPasswordPage: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [submittedMsg, setSubmittedMsg] = useState('');
-  const [providerInfo, setProviderInfo] = useState<{ configured: boolean; provider: string } | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -26,10 +25,6 @@ export const ForgotPasswordPage: React.FC = () => {
     try {
       const res = await api.post('/auth/forgot-password', { email: email.trim().toLowerCase() });
       setSubmittedMsg(res.data.message);
-      setProviderInfo({
-        configured: Boolean(res.data.email_configured),
-        provider: String(res.data.provider || 'unconfigured'),
-      });
     } catch (err: any) {
       setError(err?.response?.data?.error || 'Could not process password reset request.');
     } finally {
@@ -46,7 +41,7 @@ export const ForgotPasswordPage: React.FC = () => {
           <div className="space-y-1.5">
             <h1 className="text-2xl font-bold tracking-tight">Forgot Password</h1>
             <p className="text-xs sm:text-sm opacity-75 leading-relaxed">
-              Enter your registered email address. If an active account matches, we issue a single-use password reset link valid for 20 minutes.
+              Enter your registered email address. If an active account matches, we will send a single-use password reset link valid for 20 minutes.
             </p>
           </div>
 
@@ -57,19 +52,9 @@ export const ForgotPasswordPage: React.FC = () => {
           )}
 
           {submittedMsg && (
-            <div className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs space-y-2 text-emerald-700">
-              <div className="flex items-start gap-2 font-semibold">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{submittedMsg}</span>
-              </div>
-              {providerInfo && !providerInfo.configured && (
-                <div className="flex items-start gap-2 rounded bg-amber-50 border border-amber-200 p-2.5 text-amber-800">
-                  <Info className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>
-                    Email delivery provider is not configured on this server (<code>RIDERX_EMAIL_PROVIDER</code>). Configure Resend, SendGrid, or SMTP on the backend to deliver links to an external inbox.
-                  </span>
-                </div>
-              )}
+            <div className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-700 flex items-start gap-2 font-semibold">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{submittedMsg}</span>
             </div>
           )}
 

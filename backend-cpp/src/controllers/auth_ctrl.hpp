@@ -749,6 +749,15 @@ void register_auth_routes(App& app, riderx::middleware::AppContext& ctx) {
                 return riderx::middleware::json_res(429, {{"error", "Please wait a few minutes before requesting another reset email."}});
             }
 
+            if (!ctx.config.email_is_configured()) {
+                return riderx::middleware::json_res(503, {
+                    {"error", "Password reset email delivery is currently unavailable. Please try again later or contact support."},
+                    {"email_configured", false},
+                    {"provider", "unconfigured"},
+                    {"code", "EMAIL_PROVIDER_UNCONFIGURED"}
+                });
+            }
+
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
             auto res = tx.exec(
@@ -795,7 +804,7 @@ void register_auth_routes(App& app, riderx::middleware::AppContext& ctx) {
 
             // Never reveal whether email exists! Never include reset tokens/codes in public response!
             return riderx::middleware::json_res(200, {
-                {"message", "If an active account exists for that email address, a password reset link (valid for 20 minutes) has been processed."},
+                {"message", "If an active account exists for that email address, a password reset link (valid for 20 minutes) has been sent."},
                 {"email_configured", email_cfg},
                 {"provider", email_cfg ? ctx.config.email_provider : "unconfigured"}
             });
@@ -1022,13 +1031,21 @@ void register_auth_routes(App& app, riderx::middleware::AppContext& ctx) {
                 return riderx::middleware::json_res(429, {{"error", "Verification email limit reached. Please check your inbox or wait a few minutes."}});
             }
 
+            bool cfg_ok = ctx.config.email_is_configured();
+            if (!cfg_ok && !claims) {
+                return riderx::middleware::json_res(503, {
+                    {"error", "Verification email delivery is currently unavailable. Please try again later or contact support."},
+                    {"email_configured", false},
+                    {"code", "EMAIL_PROVIDER_UNCONFIGURED"}
+                });
+            }
+
             auto lease = ctx.pool->acquire();
             pqxx::work tx(lease.get());
             auto ures = claims
                 ? tx.exec("SELECT id, full_name, email, role, email_verified, is_active FROM users WHERE id = $1 FOR UPDATE", pqxx::params{claims->user_id})
                 : tx.exec("SELECT id, full_name, email, role, email_verified, is_active FROM users WHERE LOWER(TRIM(email)) = $1 FOR UPDATE", pqxx::params{target_email});
 
-            bool cfg_ok = ctx.config.email_is_configured();
             bool delivered = false;
             std::string provider = cfg_ok ? ctx.config.email_provider : "unconfigured";
 
@@ -1040,6 +1057,14 @@ void register_auth_routes(App& app, riderx::middleware::AppContext& ctx) {
                         {"already_verified", true},
                         {"message", "Your email address is already verified."},
                         {"email_configured", cfg_ok}
+                    });
+                }
+                if (!cfg_ok) {
+                    tx.commit();
+                    return riderx::middleware::json_res(503, {
+                        {"error", "Verification email delivery is currently unavailable. Please try again later or contact support."},
+                        {"email_configured", false},
+                        {"code", "EMAIL_PROVIDER_UNCONFIGURED"}
                     });
                 }
                 std::string email = ures[0]["email"].as<std::string>();

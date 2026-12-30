@@ -1654,6 +1654,14 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     if (!allowRate(`forgot:${email}`, 4, 300)) {
       return json(429, { error: 'Too many reset requests for this email. Wait a few minutes.' });
     }
+    if (!emailIsConfigured()) {
+      return json(503, {
+        error: 'Password reset email delivery is currently unavailable. Please try again later or contact support.',
+        email_configured: false,
+        provider: 'unconfigured',
+        code: 'EMAIL_PROVIDER_UNCONFIGURED',
+      });
+    }
     const user = db.users.find((u) => u.email === email && u.is_active);
     if (user) {
       const rawTok = `rxrst_${crypto.randomBytes(24).toString('hex')}`;
@@ -1682,7 +1690,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
 
     return json(200, {
       message:
-        'If an active account exists for that email address, a password reset link (valid for 20 minutes) has been processed.',
+        'If an active account exists for that email address, a password reset link (valid for 20 minutes) has been sent.',
       email_configured: emailIsConfigured(),
       provider: emailIsConfigured() ? EMAIL_PROVIDER : 'unconfigured',
     });
