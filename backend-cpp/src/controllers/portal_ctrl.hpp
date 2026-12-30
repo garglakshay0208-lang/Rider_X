@@ -19,7 +19,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     // ======================== PASSENGER PORTAL ========================
 
     CROW_ROUTE(app, "/api/passenger/profile").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto lease = ctx.pool->acquire();
@@ -50,7 +50,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     });
 
     CROW_ROUTE(app, "/api/passenger/profile").methods(crow::HTTPMethod::Put)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto body = nlohmann::json::parse(req.body);
@@ -82,7 +82,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     // Wallet routes are registered in wallet_ctrl.hpp (register_wallet_routes)
 
     CROW_ROUTE(app, "/api/passenger/notifications").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto lease = ctx.pool->acquire();
@@ -112,7 +112,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     });
 
     CROW_ROUTE(app, "/api/passenger/notifications/read").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         auto lease = ctx.pool->acquire();
         pqxx::work tx(lease.get());
@@ -123,7 +123,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
 
     // Expense Analytics
     CROW_ROUTE(app, "/api/analytics/expenses").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto lease = ctx.pool->acquire();
@@ -221,7 +221,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
 
     // Complaints & Contact Tickets
     auto list_complaints_handler = [&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         auto lease = ctx.pool->acquire();
         pqxx::work tx(lease.get());
@@ -247,7 +247,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     };
 
     auto create_complaint_handler = [&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Please sign in to file a complaint or support ticket."}});
         try {
             auto body = nlohmann::json::parse(req.body);
@@ -292,7 +292,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     // ======================== DRIVER PORTAL ========================
 
     CROW_ROUTE(app, "/api/driver/dashboard").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims || (claims->role != "driver" && claims->role != "admin")) {
             return riderx::middleware::json_res(403, {{"error", "Driver authorization required."}});
         }
@@ -358,7 +358,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     });
 
     CROW_ROUTE(app, "/api/driver/availability").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims || claims->role != "driver") return riderx::middleware::json_res(403, {{"error", "Driver role required."}});
         try {
             auto body = nlohmann::json::parse(req.body);
@@ -374,7 +374,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     });
 
     CROW_ROUTE(app, "/api/driver/location").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims || claims->role != "driver") return riderx::middleware::json_res(403, {{"error", "Driver role required."}});
         try {
             auto body = nlohmann::json::parse(req.body);
@@ -410,7 +410,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     });
 
     CROW_ROUTE(app, "/api/driver/kyc").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims || claims->role != "driver") return riderx::middleware::json_res(403, {{"error", "Driver role required."}});
         try {
             auto body = nlohmann::json::parse(req.body);
@@ -436,7 +436,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     });
 
     CROW_ROUTE(app, "/api/driver/rides/<int>/accept").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int booking_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims || claims->role != "driver") return riderx::middleware::json_res(403, {{"error", "Driver role required."}});
         try {
             auto lease = ctx.pool->acquire();
@@ -470,7 +470,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
     });
 
     CROW_ROUTE(app, "/api/driver/rides/<int>/decline").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int booking_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims || claims->role != "driver") return riderx::middleware::json_res(403, {{"error", "Driver role required."}});
         try {
             auto lease = ctx.pool->acquire();

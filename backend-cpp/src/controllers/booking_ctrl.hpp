@@ -218,7 +218,7 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
 
     // 5. CREATE BOOKING (Atomic FOR UPDATE SKIP LOCKED driver lock + Server Fare + Hashed OTP)
     auto create_booking_handler = [&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto body = nlohmann::json::parse(req.body);
@@ -416,7 +416,7 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
 
     // 6. LIST BOOKINGS FOR AUTHENTICATED USER (Role-scoped)
     CROW_ROUTE(app, "/api/rides").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             std::string sf = req.url_params.get("status") ? req.url_params.get("status") : "all";
@@ -449,7 +449,7 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
 
     // 7. SINGLE BOOKING DETAIL (Strict Ownership Authorization)
     CROW_ROUTE(app, "/api/rides/<int>").methods(crow::HTTPMethod::Get)([&](const crow::request& req, int booking_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto lease = ctx.pool->acquire();
@@ -470,7 +470,7 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
 
     // 8. DRIVER OTP BOARDING VERIFICATION (Hashed OTP + Expiry + 5-Attempt Lockout + Rate Limit + Driver RBAC)
     CROW_ROUTE(app, "/api/rides/<int>/verify-otp").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int booking_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
 
         if (!ctx.rate_limiter.allow("otp:" + std::to_string(claims->user_id), 10, 60)) {
@@ -550,7 +550,7 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
 
     // 8b. PROGRESS / DEMO TRACKING UPDATE (Authenticated Owner/Driver/Admin + WS Broadcast)
     CROW_ROUTE(app, "/api/rides/<int>/progress").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int booking_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto body = req.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(req.body);
@@ -615,7 +615,7 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
 
     // 9. COMPLETE RIDE (Driver / Admin Ownership Check + Frees Driver Availability)
     CROW_ROUTE(app, "/api/rides/<int>/complete").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int booking_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto lease = ctx.pool->acquire();
@@ -669,7 +669,7 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
 
     // 10. CANCEL BOOKING (Ownership + Refund Wallet + Waived Payment State + Frees Driver)
     CROW_ROUTE(app, "/api/rides/<int>/cancel").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int booking_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto body = req.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(req.body);
@@ -777,7 +777,7 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
 
     // 11. PAYMENT PROCESSING (Provider Abstraction + Idempotency Key + Duplicate Prevention)
     CROW_ROUTE(app, "/api/rides/<int>/pay").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int booking_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto body = nlohmann::json::parse(req.body);
@@ -927,7 +927,7 @@ void register_booking_routes(App& app, riderx::middleware::AppContext& ctx, Trac
 
     // 13. RATING & REVIEW (Passenger Ownership Checked)
     CROW_ROUTE(app, "/api/rides/<int>/rate").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int booking_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto body = nlohmann::json::parse(req.body);

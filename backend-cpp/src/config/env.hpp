@@ -29,7 +29,31 @@ struct AppConfig {
     std::string demo_driver_password;
     bool seed_demo_fleet;
     bool expose_dev_reset_code;
+    std::string app_base_url;
+    std::string email_provider; // "" | "resend" | "sendgrid" | "smtp" | "test_webhook"
+    std::string email_api_key;
+    std::string email_from;
+    std::string smtp_url;
+    std::string smtp_user;
+    std::string smtp_pass;
+    std::string email_test_webhook;
+    std::string mfa_enc_key;
+    std::string driver_2fa_policy; // "recommended" | "required"
     int db_pool_size;
+
+    bool email_is_configured() const {
+        const bool is_prod = (env == "production");
+        if (email_provider == "resend" || email_provider == "sendgrid") {
+            return !email_api_key.empty() && !email_from.empty();
+        }
+        if (email_provider == "smtp") {
+            return !smtp_url.empty() && !email_from.empty();
+        }
+        if (email_provider == "test_webhook") {
+            return !is_prod && !email_test_webhook.empty();
+        }
+        return false;
+    }
 
     static AppConfig load() {
         AppConfig cfg;
@@ -64,7 +88,21 @@ struct AppConfig {
         cfg.admin_bootstrap_secret = get_env("RIDERX_ADMIN_BOOTSTRAP_SECRET", "");
         cfg.demo_driver_password = get_env("RIDERX_DEMO_DRIVER_PASS", is_prod ? "" : "driver123");
         cfg.seed_demo_fleet = get_env("RIDERX_SEED_DEMO_FLEET", is_prod ? "false" : "true") == "true";
-        cfg.expose_dev_reset_code = get_env("RIDERX_EXPOSE_DEV_CODES", is_prod ? "false" : "true") == "true";
+        cfg.expose_dev_reset_code = get_env("RIDERX_EXPOSE_DEV_CODES", "false") == "true";
+        cfg.app_base_url = get_env("RIDERX_APP_BASE_URL", "http://127.0.0.1:5175");
+        while (!cfg.app_base_url.empty() && cfg.app_base_url.back() == '/') {
+            cfg.app_base_url.pop_back();
+        }
+        cfg.email_provider = get_env("RIDERX_EMAIL_PROVIDER", "");
+        cfg.email_api_key = get_env("RIDERX_EMAIL_API_KEY", "");
+        cfg.email_from = get_env("RIDERX_EMAIL_FROM", "");
+        cfg.smtp_url = get_env("RIDERX_SMTP_URL", "");
+        cfg.smtp_user = get_env("RIDERX_SMTP_USER", "");
+        cfg.smtp_pass = get_env("RIDERX_SMTP_PASS", "");
+        cfg.email_test_webhook = get_env("RIDERX_EMAIL_TEST_WEBHOOK", "");
+        cfg.mfa_enc_key = get_env("RIDERX_MFA_ENC_KEY", "");
+        cfg.driver_2fa_policy = get_env("RIDERX_DRIVER_2FA_POLICY", "recommended");
+        if (cfg.driver_2fa_policy != "required") cfg.driver_2fa_policy = "recommended";
         cfg.db_pool_size = std::max(2, std::atoi(get_env("RIDERX_DB_POOL_SIZE", "8").c_str()));
 
         if (is_prod) {

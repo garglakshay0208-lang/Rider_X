@@ -26,6 +26,9 @@ interface StoredUser {
   avatar_color: string;
   wallet_balance: number;
   is_active: boolean;
+  email_verified?: boolean;
+  email_verified_at?: string;
+  token_version?: number;
   created_at: string;
 }
 
@@ -153,10 +156,64 @@ interface StoredSupportTicket {
 }
 
 interface PasswordResetCode {
+  id?: number;
+  user_id?: number;
   email: string;
-  code: string;
+  code?: string;
+  token_hash?: string;
   expires_at_ms: number;
   used: boolean;
+  used_at?: string;
+}
+
+interface EmailVerificationRecord {
+  id: number;
+  user_id: number;
+  email: string;
+  token_hash: string;
+  expires_at_ms: number;
+  used_at?: string;
+  created_at: string;
+}
+
+interface UserMfaRecord {
+  user_id: number;
+  secret_enc: string;
+  is_verified: boolean;
+  last_used_step: number;
+  failed_attempts: number;
+  locked_until_ms: number;
+  recovery_hashes: string[];
+  enrolled_at?: string;
+}
+
+interface MfaRecoveryRecord {
+  id: number;
+  user_id: number;
+  user_role: UserRole;
+  phone_verified: boolean;
+  token_hash: string;
+  status: 'pending' | 'pending_admin_review' | 'completed' | 'rejected' | 'expired';
+  expires_at_ms: number;
+  created_at: string;
+}
+
+interface RefreshTokenRecord {
+  user_id: number;
+  token_hash: string;
+  expires_at_ms: number;
+  revoked_at?: string;
+}
+
+interface AuthAuditRecord {
+  id: number;
+  user_id: number | null;
+  email: string;
+  user_role: string;
+  event_type: string;
+  success: boolean;
+  details: Record<string, unknown>;
+  created_at: string;
 }
 
 interface StoredWalletRecharge {
@@ -216,21 +273,61 @@ interface DbState {
   payments: StoredPayment[];
   tickets: StoredSupportTicket[];
   reset_codes: PasswordResetCode[];
+  email_verifications?: EmailVerificationRecord[];
+  mfa_records?: UserMfaRecord[];
+  mfa_recovery_requests?: MfaRecoveryRecord[];
+  refresh_tokens?: RefreshTokenRecord[];
+  auth_audit_logs?: AuthAuditRecord[];
+  driver_2fa_policy?: 'recommended' | 'required';
   wallet_txs?: StoredWalletTx[];
   recharges?: StoredWalletRecharge[];
 }
 
-// ---------- Crypto & JWT Helpers ----------
+// ---------- Crypto, TOTP & Email Helpers ----------
 
 const JWT_SECRET = process.env.RIDERX_JWT_SECRET || 'riderx-netlify-hs256-prod-secret-2026';
+const MFA_ENC_KEY = process.env.RIDERX_MFA_ENC_KEY || JWT_SECRET;
+const APP_BASE_URL = (process.env.RIDERX_APP_BASE_URL || 'https://riderx-smart-mobility.netlify.app').replace(/\/+$/, '');
+const EMAIL_PROVIDER = process.env.RIDERX_EMAIL_PROVIDER || '';
+const EMAIL_API_KEY = process.env.RIDERX_EMAIL_API_KEY || '';
+const EMAIL_FROM = process.env.RIDERX_EMAIL_FROM || '';
+const rateBuckets = new Map<string, number[]>();
+
+function allowRate(key: string, maxHits: number, windowSec: number): boolean {
+  const now = Date.now();
+  const cutoff = now - windowSec * 1000;
+  const arr = (rateBuckets.get(key) || []).filter((t) => t > cutoff);
+  if (arr.length >= maxHits) {
+    rateBuckets.set(key, arr);
+    return false;
+  }
+  arr.push(now);
+  rateBuckets.set(key, arr);
+  return true;
+}
+
+function sha256Hex(raw: string): string {
+  return crypto.createHash('sha256').update(raw).digest('hex');
+}
 
 function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(8).toString('hex');
-  const digest = crypto.createHash('sha256').update(`${salt}:${password}`).digest('hex');
-  return `${salt}:${digest}`;
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 32, { N: 16384, r: 8, p: 1 }).toString('hex');
+  return `scrypt$${salt}$${derived}`;
 }
 
 function verifyPassword(password: string, storedHash: string): boolean {
+  if (storedHash.startsWith('scrypt$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3) return false;
+    const [, salt, expected] = parts;
+    const actual = crypto.scryptSync(password, salt, 32, { N: 16384, r: 8, p: 1 }).toString('hex');
+    try {
+      return crypto.timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'));
+    } catch {
+      return false;
+    }
+  }
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, expected] = parts;
@@ -242,6 +339,185 @@ function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
+function hashSecretCode(code: string): string {
+  const salt = crypto.randomBytes(8).toString('hex');
+  return `${salt}:${sha256Hex(`${salt}:${code}`)}`;
+}
+
+function verifySecretCode(code: string, stored: string): boolean {
+  const idx = stored.indexOf(':');
+  if (idx < 0) return false;
+  const salt = stored.slice(0, idx);
+  const expected = stored.slice(idx + 1);
+  const actual = sha256Hex(`${salt}:${code}`);
+  try {
+    return crypto.timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function base32Encode(buf: Buffer): string {
+  let out = '';
+  let buffer = 0;
+  let bitsLeft = 0;
+  for (const byte of buf) {
+    buffer = (buffer << 8) | byte;
+    bitsLeft += 8;
+    while (bitsLeft >= 5) {
+      out += BASE32_ALPHABET[(buffer >> (bitsLeft - 5)) & 31];
+      bitsLeft -= 5;
+    }
+  }
+  if (bitsLeft > 0) out += BASE32_ALPHABET[(buffer << (5 - bitsLeft)) & 31];
+  return out;
+}
+
+function base32Decode(str: string): Buffer {
+  let buffer = 0;
+  let bitsLeft = 0;
+  const bytes: number[] = [];
+  for (const ch of str.toUpperCase().replace(/[=\s-]/g, '')) {
+    const val = BASE32_ALPHABET.indexOf(ch);
+    if (val < 0) return Buffer.alloc(0);
+    buffer = (buffer << 5) | val;
+    bitsLeft += 5;
+    if (bitsLeft >= 8) {
+      bytes.push((buffer >> (bitsLeft - 8)) & 0xff);
+      bitsLeft -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+function computeTotpAtStep(secretB32: string, step: number): string {
+  const key = base32Decode(secretB32);
+  if (!key.length) return '';
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(step));
+  const hmac = crypto.createHmac('sha1', key).update(msg).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const code =
+    (((hmac[offset] & 0x7f) << 24) |
+      ((hmac[offset + 1] & 0xff) << 16) |
+      ((hmac[offset + 2] & 0xff) << 8) |
+      (hmac[offset + 3] & 0xff)) %
+    1000000;
+  return String(code).padStart(6, '0');
+}
+
+function verifyTotpCode(secretB32: string, code: string, lastUsedStep: number): number | null {
+  if (!/^\d{6}$/.test(code)) return null;
+  const nowStep = Math.floor(Date.now() / 1000 / 30);
+  for (const offset of [-1, 0, 1]) {
+    const step = nowStep + offset;
+    if (step <= 0 || step <= lastUsedStep) continue;
+    const expected = computeTotpAtStep(secretB32, step);
+    if (expected && expected === code) return step;
+  }
+  return null;
+}
+
+function encryptMfaSecret(secretB32: string): string {
+  const key = crypto.createHash('sha256').update(`riderx-mfa-v1:${MFA_ENC_KEY}`).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(secretB32, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `gcm1$${iv.toString('hex')}$${ct.toString('hex')}$${tag.toString('hex')}`;
+}
+
+function decryptMfaSecret(encoded: string): string | null {
+  if (!encoded.startsWith('gcm1$')) return null;
+  const parts = encoded.split('$');
+  if (parts.length !== 4) return null;
+  const [, ivHex, ctHex, tagHex] = parts;
+  for (const seed of [MFA_ENC_KEY, JWT_SECRET]) {
+    try {
+      const key = crypto.createHash('sha256').update(`riderx-mfa-v1:${seed}`).digest();
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+      decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+      const pt = Buffer.concat([decipher.update(Buffer.from(ctHex, 'hex')), decipher.final()]);
+      return pt.toString('utf8');
+    } catch {
+      // fallback seed
+    }
+  }
+  return null;
+}
+
+function generateRecoveryCodes(count = 8): string[] {
+  const arr: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const h = crypto.randomBytes(5).toString('hex').toUpperCase();
+    arr.push(`${h.slice(0, 5)}-${h.slice(5, 10)}`);
+  }
+  return arr;
+}
+
+function emailIsConfigured(): boolean {
+  return (EMAIL_PROVIDER === 'resend' || EMAIL_PROVIDER === 'sendgrid') && Boolean(EMAIL_API_KEY && EMAIL_FROM);
+}
+
+async function sendTransactionalEmail(to: string, subject: string, text: string, html: string) {
+  if (!emailIsConfigured()) {
+    return { configured: false, delivered: false, provider: 'unconfigured' };
+  }
+  try {
+    if (EMAIL_PROVIDER === 'resend') {
+      const r = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${EMAIL_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: EMAIL_FROM, to: [to], subject, text, html }),
+      });
+      return { configured: true, delivered: r.ok, provider: 'resend' };
+    }
+    if (EMAIL_PROVIDER === 'sendgrid') {
+      const r = await fetch('https://api.sendgrid.com/v3/mail/send', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${EMAIL_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: to }] }],
+          from: { email: EMAIL_FROM, name: 'Rider X Security' },
+          subject,
+          content: [
+            { type: 'text/plain', value: text },
+            { type: 'text/html', value: html },
+          ],
+        }),
+      });
+      return { configured: true, delivered: r.ok, provider: 'sendgrid' };
+    }
+  } catch {
+    return { configured: true, delivered: false, provider: EMAIL_PROVIDER };
+  }
+  return { configured: false, delivered: false, provider: 'unconfigured' };
+}
+
+function recordAuthAudit(
+  db: DbState,
+  user_id: number | null,
+  email: string,
+  user_role: string,
+  event_type: string,
+  success: boolean,
+  details: Record<string, unknown> = {},
+) {
+  if (!db.auth_audit_logs) db.auth_audit_logs = [];
+  db.auth_audit_logs.unshift({
+    id: (db.auth_audit_logs[0]?.id || 0) + 1,
+    user_id,
+    email,
+    user_role,
+    event_type,
+    success,
+    details,
+    created_at: new Date().toISOString(),
+  });
+  if (db.auth_audit_logs.length > 500) db.auth_audit_logs.length = 500;
+}
+
 function b64url(input: Buffer | string): string {
   return Buffer.from(input)
     .toString('base64')
@@ -250,15 +526,43 @@ function b64url(input: Buffer | string): string {
     .replace(/\//g, '_');
 }
 
-function signJwt(payload: { sub: number; role: string; email: string }): string {
+interface JwtClaims {
+  sub: number;
+  role: string;
+  email: string;
+  tv?: number;
+  mfa?: boolean;
+  purpose?: 'access' | 'mfa_challenge';
+  exp?: number;
+}
+
+function signJwt(payload: {
+  sub: number;
+  role: string;
+  email: string;
+  tv?: number;
+  mfa?: boolean;
+  purpose?: 'access' | 'mfa_challenge';
+  ttlSec?: number;
+}): string {
   const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7;
-  const body = b64url(JSON.stringify({ ...payload, exp }));
+  const exp = Math.floor(Date.now() / 1000) + (payload.ttlSec || 60 * 60 * 24 * 7);
+  const body = b64url(
+    JSON.stringify({
+      sub: payload.sub,
+      role: payload.role,
+      email: payload.email,
+      tv: payload.tv || 1,
+      mfa: Boolean(payload.mfa),
+      purpose: payload.purpose || 'access',
+      exp,
+    }),
+  );
   const sig = b64url(crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${body}`).digest());
   return `${header}.${body}.${sig}`;
 }
 
-function verifyJwt(token: string): { sub: number; role: string; email: string } | null {
+function verifyJwt(token: string, expectedPurpose: 'access' | 'mfa_challenge' = 'access'): JwtClaims | null {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [header, body, sig] = parts;
@@ -269,12 +573,39 @@ function verifyJwt(token: string): { sub: number; role: string; email: string } 
   try {
     const padded = body.replace(/-/g, '+').replace(/_/g, '/');
     const jsonStr = Buffer.from(padded, 'base64').toString('utf8');
-    const data = JSON.parse(jsonStr) as { sub: number; role: string; email: string; exp?: number };
+    const data = JSON.parse(jsonStr) as JwtClaims;
     if (data.exp && data.exp < Math.floor(Date.now() / 1000)) return null;
+    if ((data.purpose || 'access') !== expectedPurpose) return null;
     return data;
   } catch {
     return null;
   }
+}
+
+function issueRefreshToken(db: DbState, userId: number): string {
+  if (!db.refresh_tokens) db.refresh_tokens = [];
+  const raw = `rxr_${crypto.randomBytes(24).toString('hex')}`;
+  db.refresh_tokens.push({
+    user_id: userId,
+    token_hash: sha256Hex(raw),
+    expires_at_ms: Date.now() + 30 * 24 * 60 * 60 * 1000,
+  });
+  return raw;
+}
+
+function revokeAllUserSessions(db: DbState, u: StoredUser) {
+  u.token_version = (u.token_version || 1) + 1;
+  if (db.refresh_tokens) {
+    const now = new Date().toISOString();
+    for (const rt of db.refresh_tokens) {
+      if (rt.user_id === u.id && !rt.revoked_at) rt.revoked_at = now;
+    }
+  }
+}
+
+function getDriverPolicy(db: DbState): 'recommended' | 'required' {
+  if (process.env.RIDERX_DRIVER_2FA_POLICY === 'required') return 'required';
+  return db.driver_2fa_policy === 'required' ? 'required' : 'recommended';
 }
 
 function normalizePhone(raw: string): string {
@@ -608,12 +939,18 @@ function getBearerUser(req: Request, db: DbState): StoredUser | null {
   const auth = req.headers.get('authorization') || req.headers.get('Authorization') || '';
   if (!auth.toLowerCase().startsWith('bearer ')) return null;
   const token = auth.slice(7).trim();
-  const payload = verifyJwt(token);
+  const payload = verifyJwt(token, 'access');
   if (!payload) return null;
-  return db.users.find((u) => u.id === payload.sub && u.is_active) || null;
+  const u = db.users.find((x) => x.id === payload.sub && x.is_active);
+  if (!u) return null;
+  if ((payload.tv || 1) < (u.token_version || 1)) return null;
+  if (u.role === 'admin' && !payload.mfa) return null;
+  return u;
 }
 
 function serializeUser(u: StoredUser, db: DbState) {
+  const mfaRec = (db.mfa_records || []).find((m) => m.user_id === u.id);
+  const policy = getDriverPolicy(db);
   const base: Record<string, unknown> = {
     id: u.id,
     full_name: u.full_name,
@@ -621,6 +958,11 @@ function serializeUser(u: StoredUser, db: DbState) {
     phone: u.phone,
     role: u.role,
     avatar_color: u.avatar_color,
+    email_verified: Boolean(u.email_verified),
+    email_verified_at: u.email_verified_at || '',
+    two_factor_enabled: Boolean(mfaRec?.is_verified),
+    two_factor_required_by_policy: u.role === 'admin' || (u.role === 'driver' && policy === 'required'),
+    driver_2fa_policy: policy,
     wallet_balance: u.wallet_balance,
   };
   if (u.role === 'driver') {
@@ -1031,6 +1373,14 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     return json(200, { locations: db.locations });
   }
 
+  if (method === 'GET' && path === '/auth/capabilities') {
+    return json(200, {
+      email_configured: emailIsConfigured(),
+      email_provider: emailIsConfigured() ? EMAIL_PROVIDER : 'unconfigured',
+      driver_2fa_policy: getDriverPolicy(db),
+    });
+  }
+
   // ---- Auth: Register (composite (phone, email) uniqueness) ----
   if (method === 'POST' && path === '/auth/register') {
     const body = await readJsonBody(req);
@@ -1051,9 +1401,9 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     }
     const role: UserRole = reqRole === 'driver' ? 'driver' : 'passenger';
 
-    if (!fullName || !email || !phoneNorm || password.length < 4) {
+    if (!fullName || !email || !phoneNorm || password.length < 6) {
       return json(400, {
-        error: 'Full name, valid email, phone number, and password (4+ chars) are required.',
+        error: 'Full name, valid email, phone number, and password (6+ chars) are required.',
       });
     }
 
@@ -1077,6 +1427,8 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       avatar_color: colors[userId % colors.length],
       wallet_balance: 2500,
       is_active: true,
+      email_verified: false,
+      token_version: 1,
       created_at: new Date().toISOString(),
     };
     db.users.push(newUser);
@@ -1112,13 +1464,59 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       });
     }
 
+    if (!db.email_verifications) db.email_verifications = [];
+    const evRaw = `rxev_${crypto.randomBytes(24).toString('hex')}`;
+    db.email_verifications.push({
+      id: db.email_verifications.length + 1,
+      user_id: userId,
+      email,
+      token_hash: sha256Hex(evRaw),
+      expires_at_ms: Date.now() + 24 * 60 * 60 * 1000,
+      created_at: new Date().toISOString(),
+    });
+    const evDelivery = await sendTransactionalEmail(
+      email,
+      'Rider X - Verify Your Email Address',
+      `Verify your email within 24 hours: ${APP_BASE_URL}/verify-email?token=${evRaw}`,
+      `<p>Hi ${fullName},</p><p><a href="${APP_BASE_URL}/verify-email?token=${evRaw}">Verify Email Address</a></p>`,
+    );
+    recordAuthAudit(db, userId, email, role, 'REGISTER', true, {
+      email_configured: evDelivery.configured,
+      delivered: evDelivery.delivered,
+    });
+
+    if (role === 'driver' && getDriverPolicy(db) === 'required') {
+      await saveDb(db);
+      const challenge = signJwt({
+        sub: newUser.id,
+        role: 'driver',
+        email: newUser.email,
+        tv: 1,
+        mfa: false,
+        purpose: 'mfa_challenge',
+        ttlSec: 600,
+      });
+      return json(201, {
+        mfa_required: true,
+        mfa_setup_required: true,
+        mfa_challenge_token: challenge,
+        role: 'driver',
+        email: newUser.email,
+        email_verification: evDelivery,
+      });
+    }
+
+    const rt = issueRefreshToken(db, newUser.id);
     await saveDb(db);
-    const token = signJwt({ sub: newUser.id, role: newUser.role, email: newUser.email });
-    return json(201, { token, user: serializeUser(newUser, db) });
+    const token = signJwt({ sub: newUser.id, role: newUser.role, email: newUser.email, tv: 1, mfa: false });
+    return json(201, { token, refresh_token: rt, user: serializeUser(newUser, db), email_verification: evDelivery });
   }
 
   // ---- Auth: Login ----
   if (method === 'POST' && path === '/auth/login') {
+    if (!allowRate('login', 20, 60)) {
+      return json(429, { error: 'Too many login attempts. Please wait a minute.' });
+    }
     const body = await readJsonBody(req);
     const identifier = String(
       body.identifier || body.email || body.phone || body.username || '',
@@ -1132,7 +1530,6 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     const lowerId = identifier.toLowerCase();
     const phoneNorm = normalizePhone(identifier);
 
-    // Candidate matches: exact email OR matching normalized phone (same phone may hold multiple emails) OR full_name
     const candidates = db.users.filter(
       (u) =>
         u.email === lowerId ||
@@ -1149,6 +1546,8 @@ export default async (req: Request, _context: Context): Promise<Response> => {
 
     const matched = candidates.find((u) => verifyPassword(password, u.password_hash));
     if (!matched) {
+      recordAuthAudit(db, null, identifier, '', 'LOGIN_FAILED', false);
+      await saveDb(db);
       return json(401, {
         error:
           'Incorrect password for this account. Try again or use Forgot Password to reset via email verification.',
@@ -1163,77 +1562,436 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       });
     }
 
-    const token = signJwt({ sub: matched.id, role: matched.role, email: matched.email });
-    return json(200, { token, user: serializeUser(matched, db) });
+    if (!matched.password_hash.startsWith('scrypt$')) {
+      matched.password_hash = hashPassword(password);
+    }
+
+    const mfaRec = (db.mfa_records || []).find((m) => m.user_id === matched.id);
+    const mfaEnrolled = Boolean(mfaRec?.is_verified);
+    const driverMustEnroll = matched.role === 'driver' && getDriverPolicy(db) === 'required' && !mfaEnrolled;
+
+    if (matched.role === 'admin' || mfaEnrolled || driverMustEnroll) {
+      recordAuthAudit(db, matched.id, matched.email, matched.role, 'LOGIN_2FA_CHALLENGE', true, {
+        setup_required: !mfaEnrolled,
+      });
+      await saveDb(db);
+      const challenge = signJwt({
+        sub: matched.id,
+        role: matched.role,
+        email: matched.email,
+        tv: matched.token_version || 1,
+        mfa: false,
+        purpose: 'mfa_challenge',
+        ttlSec: 300,
+      });
+      return json(200, {
+        mfa_required: true,
+        mfa_setup_required: !mfaEnrolled,
+        mfa_challenge_token: challenge,
+        role: matched.role,
+        email: matched.email,
+      });
+    }
+
+    const rt = issueRefreshToken(db, matched.id);
+    recordAuthAudit(db, matched.id, matched.email, matched.role, 'LOGIN_SUCCESS', true);
+    await saveDb(db);
+    const token = signJwt({
+      sub: matched.id,
+      role: matched.role,
+      email: matched.email,
+      tv: matched.token_version || 1,
+      mfa: false,
+    });
+    return json(200, { token, refresh_token: rt, user: serializeUser(matched, db) });
   }
 
-  // ---- Auth: Forgot Password ----
+  // ---- Auth: Refresh Token ----
+  if (method === 'POST' && path === '/auth/refresh') {
+    const body = await readJsonBody(req);
+    const rawRt = String(body.refresh_token || '');
+    if (!rawRt) return json(400, { error: 'refresh_token is required.' });
+    const rtHash = sha256Hex(rawRt);
+    const found = (db.refresh_tokens || []).find(
+      (r) => r.token_hash === rtHash && !r.revoked_at && r.expires_at_ms > Date.now(),
+    );
+    if (!found) return json(401, { error: 'Invalid or expired refresh token.' });
+    const u = db.users.find((x) => x.id === found.user_id && x.is_active);
+    if (!u) return json(401, { error: 'Account inactive.' });
+    found.revoked_at = new Date().toISOString();
+    const nextRt = issueRefreshToken(db, u.id);
+    const mfaEnrolled = Boolean((db.mfa_records || []).find((m) => m.user_id === u.id)?.is_verified);
+    await saveDb(db);
+    const token = signJwt({
+      sub: u.id,
+      email: u.email,
+      role: u.role,
+      tv: u.token_version || 1,
+      mfa: mfaEnrolled,
+    });
+    return json(200, { token, refresh_token: nextRt, user: serializeUser(u, db) });
+  }
+
+  if (method === 'POST' && path === '/auth/logout') {
+    const body = await readJsonBody(req);
+    const rawRt = String(body.refresh_token || '');
+    if (rawRt && db.refresh_tokens) {
+      const h = sha256Hex(rawRt);
+      const found = db.refresh_tokens.find((r) => r.token_hash === h);
+      if (found) found.revoked_at = new Date().toISOString();
+      await saveDb(db);
+    }
+    return json(200, { message: 'Signed out cleanly.' });
+  }
+
+  // ---- Auth: Forgot Password (Non-Enumerating + 20-Min Hashed Token) ----
   if (method === 'POST' && path === '/auth/forgot-password') {
     const body = await readJsonBody(req);
     const email = String(body.email || '').trim().toLowerCase();
-    if (!email) {
-      return json(400, { error: 'Registered email address is required.' });
+    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      return json(400, { error: 'Please enter a valid email address.' });
     }
-    const user = db.users.find((u) => u.email === email);
-    if (!user) {
-      return json(404, {
-        error: 'No account registered with this email address.',
-        code: 'ACCOUNT_NOT_FOUND',
+    if (!allowRate(`forgot:${email}`, 4, 300)) {
+      return json(429, { error: 'Too many reset requests for this email. Wait a few minutes.' });
+    }
+    const user = db.users.find((u) => u.email === email && u.is_active);
+    if (user) {
+      const rawTok = `rxrst_${crypto.randomBytes(24).toString('hex')}`;
+      const tokHash = sha256Hex(rawTok);
+      db.reset_codes = db.reset_codes.map((c) =>
+        c.email === email && !c.used ? { ...c, used: true, used_at: new Date().toISOString() } : c,
+      );
+      db.reset_codes.push({
+        user_id: user.id,
+        email,
+        token_hash: tokHash,
+        expires_at_ms: Date.now() + 20 * 60 * 1000,
+        used: false,
       });
+      const delivery = await sendTransactionalEmail(
+        user.email,
+        'Rider X - Reset Your Password (Valid 20 Minutes)',
+        `Reset your password within 20 minutes: ${APP_BASE_URL}/reset-password?token=${rawTok}`,
+        `<p>Hi ${user.full_name},</p><p><a href="${APP_BASE_URL}/reset-password?token=${rawTok}">Reset Password</a></p>`,
+      );
+      recordAuthAudit(db, user.id, user.email, user.role, 'FORGOT_PASSWORD_REQUESTED', true, delivery);
+    } else {
+      recordAuthAudit(db, null, email, '', 'FORGOT_PASSWORD_UNKNOWN_EMAIL', true);
     }
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    db.reset_codes = db.reset_codes.filter((c) => c.email !== email);
-    db.reset_codes.push({
-      email,
-      code,
-      expires_at_ms: Date.now() + 10 * 60 * 1000,
-      used: false,
-    });
     await saveDb(db);
 
     return json(200, {
-      message: 'Verification code generated for email reset (valid for 10 minutes).',
-      email: user.email,
-      full_name: user.full_name,
-      verification_code_preview: code,
+      message:
+        'If an active account exists for that email address, a password reset link (valid for 20 minutes) has been processed.',
+      email_configured: emailIsConfigured(),
+      provider: emailIsConfigured() ? EMAIL_PROVIDER : 'unconfigured',
     });
+  }
+
+  if (method === 'GET' && path === '/auth/reset-password/validate') {
+    const rawTok = String(url.searchParams.get('token') || '').trim();
+    if (rawTok.length < 16) return json(400, { valid: false, error: 'Reset token is missing or invalid.' });
+    const h = sha256Hex(rawTok);
+    const entry = db.reset_codes.find((c) => c.token_hash === h);
+    if (!entry) return json(400, { valid: false, error: 'Password reset link is invalid.' });
+    if (entry.used || entry.used_at) return json(400, { valid: false, error: 'This reset link has already been used.' });
+    if (entry.expires_at_ms <= Date.now()) return json(400, { valid: false, error: 'This reset link has expired.' });
+    return json(200, { valid: true, expires_at: new Date(entry.expires_at_ms).toISOString() });
   }
 
   // ---- Auth: Reset Password ----
   if (method === 'POST' && path === '/auth/reset-password') {
     const body = await readJsonBody(req);
-    const email = String(body.email || '').trim().toLowerCase();
-    const code = String(body.code || '').trim();
+    const rawTok = String(body.token || '').trim();
     const newPassword = String(body.new_password || '');
+    const confirmPassword = String(body.confirm_password || '');
 
-    if (!email || !code || newPassword.length < 4) {
-      return json(400, { error: 'Email, 6-digit verification code, and new password (4+ chars) are required.' });
+    if (rawTok.length < 16 || newPassword.length < 6) {
+      return json(400, { error: 'Valid reset token and new password (6+ chars) are required.' });
+    }
+    if (confirmPassword && newPassword !== confirmPassword) {
+      return json(400, { error: 'New password and confirmation do not match.' });
     }
 
-    const entry = db.reset_codes.find(
-      (c) => c.email === email && c.code === code && !c.used && c.expires_at_ms > Date.now(),
-    );
+    const h = sha256Hex(rawTok);
+    const entry = db.reset_codes.find((c) => c.token_hash === h);
     if (!entry) {
-      return json(400, {
-        error: 'Invalid or expired verification code. Please request a fresh code.',
-      });
+      return json(400, { error: 'Invalid password reset link.' });
+    }
+    if (entry.used || entry.used_at || entry.expires_at_ms <= Date.now()) {
+      return json(400, { error: 'Reset link is expired or has already been used.' });
     }
 
-    const user = db.users.find((u) => u.email === email);
-    if (!user) {
-      return json(404, { error: 'Account not found.', code: 'ACCOUNT_NOT_FOUND' });
-    }
+    const user = db.users.find((u) => u.email === entry.email && u.is_active);
+    if (!user) return json(404, { error: 'Account not found.' });
 
     user.password_hash = hashPassword(newPassword);
     entry.used = true;
+    entry.used_at = new Date().toISOString();
+    revokeAllUserSessions(db, user);
+    recordAuthAudit(db, user.id, user.email, user.role, 'PASSWORD_RESET_COMPLETED', true, {
+      sessions_revoked: true,
+    });
     await saveDb(db);
 
-    const token = signJwt({ sub: user.id, role: user.role, email: user.email });
     return json(200, {
-      message: 'Password updated successfully.',
-      token,
-      user: serializeUser(user, db),
+      message: 'Password updated cleanly. Previous sessions have been signed out. Please sign in.',
+      sessions_revoked: true,
     });
+  }
+
+  // ---- Email Verification ----
+  if ((method === 'GET' || method === 'POST') && path === '/auth/verify-email') {
+    const body = method === 'POST' ? await readJsonBody(req) : {};
+    const rawTok = String((method === 'POST' ? body.token : url.searchParams.get('token')) || '').trim();
+    if (rawTok.length < 16) return json(400, { verified: false, error: 'Invalid verification token.' });
+    const h = sha256Hex(rawTok);
+    const ev = (db.email_verifications || []).find((x) => x.token_hash === h);
+    if (!ev) return json(400, { verified: false, error: 'Email verification link is invalid.' });
+    if (ev.used_at) return json(400, { verified: false, error: 'This verification link has already been used.' });
+    if (ev.expires_at_ms <= Date.now()) return json(400, { verified: false, error: 'Verification link expired.' });
+    const user = db.users.find((u) => u.id === ev.user_id && u.email === ev.email);
+    if (!user) return json(404, { verified: false, error: 'Account not found.' });
+    const now = new Date().toISOString();
+    user.email_verified = true;
+    user.email_verified_at = now;
+    for (const item of db.email_verifications || []) {
+      if (item.user_id === user.id && !item.used_at) item.used_at = now;
+    }
+    recordAuthAudit(db, user.id, user.email, user.role, 'EMAIL_VERIFIED', true);
+    await saveDb(db);
+    return json(200, { verified: true, email: user.email, email_verified_at: now, message: 'Email verified.' });
+  }
+
+  if (method === 'POST' && path === '/auth/resend-verification') {
+    const body = await readJsonBody(req);
+    const bearer = getBearerUser(req, db);
+    const targetEmail = bearer ? bearer.email : String(body.email || '').trim().toLowerCase();
+    if (!targetEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(targetEmail)) {
+      return json(400, { error: 'Valid email address or login required.' });
+    }
+    if (!allowRate(`ev:${targetEmail}`, 4, 300)) {
+      return json(429, { error: 'Verification resend limit reached. Try again later.' });
+    }
+    const user = bearer || db.users.find((u) => u.email === targetEmail && u.is_active);
+    let delivery = { configured: emailIsConfigured(), delivered: false, provider: emailIsConfigured() ? EMAIL_PROVIDER : 'unconfigured' };
+    if (user) {
+      if (user.email_verified) {
+        return json(200, { already_verified: true, message: 'Your email address is already verified.' });
+      }
+      if (!db.email_verifications) db.email_verifications = [];
+      const now = new Date().toISOString();
+      for (const item of db.email_verifications) {
+        if (item.user_id === user.id && !item.used_at) item.used_at = now;
+      }
+      const evRaw = `rxev_${crypto.randomBytes(24).toString('hex')}`;
+      db.email_verifications.push({
+        id: db.email_verifications.length + 1,
+        user_id: user.id,
+        email: user.email,
+        token_hash: sha256Hex(evRaw),
+        expires_at_ms: Date.now() + 24 * 60 * 60 * 1000,
+        created_at: now,
+      });
+      delivery = await sendTransactionalEmail(
+        user.email,
+        'Rider X - Verify Your Email Address',
+        `Verify your email within 24 hours: ${APP_BASE_URL}/verify-email?token=${evRaw}`,
+        `<p>Hi ${user.full_name},</p><p><a href="${APP_BASE_URL}/verify-email?token=${evRaw}">Verify Email Address</a></p>`,
+      );
+      recordAuthAudit(db, user.id, user.email, user.role, 'EMAIL_VERIFICATION_SENT', true, delivery);
+      await saveDb(db);
+    }
+    return json(200, {
+      message: 'Verification email processed.',
+      email_configured: delivery.configured,
+      delivered: delivery.delivered,
+      provider: delivery.provider,
+    });
+  }
+
+  // ---- Universal 2FA Challenge Verify / Enable / Enroll / Lost-Device Recovery ----
+  if (method === 'POST' && path === '/auth/2fa/enroll') {
+    const body = await readJsonBody(req);
+    const chTok = String(body.mfa_challenge_token || '');
+    const chClaims = chTok ? verifyJwt(chTok, 'mfa_challenge') : null;
+    const authed = chClaims ? db.users.find((u) => u.id === chClaims.sub && u.is_active) : getBearerUser(req, db);
+    if (!authed) return json(401, { error: 'Authentication required.' });
+    if (!db.mfa_records) db.mfa_records = [];
+    const existing = db.mfa_records.find((m) => m.user_id === authed.id);
+    if (existing?.is_verified) return json(409, { error: 'Two-Step Verification is already enabled.' });
+
+    const secret = base32Encode(crypto.randomBytes(20));
+    const codes = generateRecoveryCodes(8);
+    const rec: UserMfaRecord = {
+      user_id: authed.id,
+      secret_enc: encryptMfaSecret(secret),
+      is_verified: false,
+      last_used_step: 0,
+      failed_attempts: 0,
+      locked_until_ms: 0,
+      recovery_hashes: codes.map(hashSecretCode),
+    };
+    db.mfa_records = db.mfa_records.filter((m) => m.user_id !== authed.id);
+    db.mfa_records.push(rec);
+    recordAuthAudit(db, authed.id, authed.email, authed.role, '2FA_ENROLL_STARTED', true);
+    await saveDb(db);
+
+    const issuer = encodeURIComponent('RiderX');
+    const account = encodeURIComponent(authed.email);
+    return json(200, {
+      secret_base32: secret,
+      otpauth_uri: `otpauth://totp/${issuer}:${account}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`,
+      recovery_codes: codes,
+    });
+  }
+
+  if (method === 'POST' && (path === '/auth/2fa/enable' || path === '/auth/2fa/verify' || path === '/admin/mfa/verify' || path === '/admin/mfa/verify-enrollment')) {
+    const isEnable = path === '/auth/2fa/enable' || path === '/admin/mfa/verify-enrollment';
+    const body = await readJsonBody(req);
+    const chTok = String(body.mfa_challenge_token || '');
+    const chClaims = chTok ? verifyJwt(chTok, 'mfa_challenge') : null;
+    const authed = chClaims ? db.users.find((u) => u.id === chClaims.sub && u.is_active) : getBearerUser(req, db);
+    if (!authed) return json(401, { error: 'Verification session missing or expired.' });
+
+    const rec = (db.mfa_records || []).find((m) => m.user_id === authed.id);
+    if (!rec || !rec.secret_enc) return json(400, { error: 'Enroll authenticator app first.' });
+    if (rec.locked_until_ms > Date.now()) return json(429, { error: 'MFA locked for 10 minutes.', code: 'MFA_LOCKED' });
+    if (!isEnable && !rec.is_verified) return json(403, { error: 'Complete initial 2FA setup first.', code: 'MFA_SETUP_REQUIRED' });
+
+    const code = String(body.code || '').trim();
+    const recCode = String(body.recovery_code || '').trim().toUpperCase();
+    let ok = false;
+    if (code) {
+      const secret = decryptMfaSecret(rec.secret_enc);
+      const step = secret ? verifyTotpCode(secret, code, rec.last_used_step) : null;
+      if (step !== null) {
+        rec.last_used_step = step;
+        ok = true;
+      }
+    } else if (recCode && !isEnable) {
+      const idx = rec.recovery_hashes.findIndex((h) => verifySecretCode(recCode, h));
+      if (idx >= 0) {
+        rec.recovery_hashes.splice(idx, 1);
+        ok = true;
+      }
+    }
+    if (!ok) {
+      rec.failed_attempts += 1;
+      if (rec.failed_attempts >= 5) rec.locked_until_ms = Date.now() + 10 * 60 * 1000;
+      recordAuthAudit(db, authed.id, authed.email, authed.role, 'LOGIN_2FA_FAILED', false);
+      await saveDb(db);
+      return json(401, { error: 'Invalid or replayed 2FA code.', code: 'INVALID_MFA' });
+    }
+
+    rec.is_verified = true;
+    rec.failed_attempts = 0;
+    rec.locked_until_ms = 0;
+    if (!rec.enrolled_at) rec.enrolled_at = new Date().toISOString();
+    recordAuthAudit(
+      db,
+      authed.id,
+      authed.email,
+      authed.role,
+      isEnable ? '2FA_ENABLED' : recCode ? '2FA_RECOVERY_USED' : 'LOGIN_2FA_SUCCESS',
+      true,
+    );
+    const out: Record<string, unknown> = {
+      mfa_verified: true,
+      two_factor_enabled: true,
+      remaining_recovery_codes: rec.recovery_hashes.length,
+      user: serializeUser(authed, db),
+    };
+    if (chClaims || authed.role === 'admin') {
+      out.refresh_token = issueRefreshToken(db, authed.id);
+      out.token = signJwt({
+        sub: authed.id,
+        email: authed.email,
+        role: authed.role,
+        tv: authed.token_version || 1,
+        mfa: true,
+      });
+    }
+    await saveDb(db);
+    return json(200, out);
+  }
+
+  if (method === 'POST' && path === '/auth/2fa/recovery/request') {
+    const body = await readJsonBody(req);
+    const chClaims = verifyJwt(String(body.mfa_challenge_token || ''), 'mfa_challenge');
+    if (!chClaims) return json(401, { error: 'Sign in with email and password first.' });
+    const u = db.users.find((x) => x.id === chClaims.sub && x.is_active);
+    if (!u) return json(403, { error: 'Account unavailable.' });
+    const phoneIn = normalizePhone(String(body.phone || ''));
+    if (phoneIn.length !== 10 || phoneIn !== normalizePhone(u.phone)) {
+      return json(403, { error: 'Registered phone number mismatch.', code: 'IDENTITY_MISMATCH' });
+    }
+    if (!db.mfa_recovery_requests) db.mfa_recovery_requests = [];
+    if (u.role === 'admin' || !u.email_verified) {
+      db.mfa_recovery_requests.push({
+        id: db.mfa_recovery_requests.length + 1,
+        user_id: u.id,
+        user_role: u.role,
+        phone_verified: true,
+        token_hash: sha256Hex(`rxrec_adm_${crypto.randomBytes(16).toString('hex')}`),
+        status: 'pending_admin_review',
+        expires_at_ms: Date.now() + 24 * 60 * 60 * 1000,
+        created_at: new Date().toISOString(),
+      });
+      recordAuthAudit(db, u.id, u.email, u.role, '2FA_DEVICE_RECOVERY_ADMIN_REVIEW', true);
+      await saveDb(db);
+      return json(202, {
+        status: 'pending_admin_review',
+        message: 'Recovery request queued for Administrator review.',
+      });
+    }
+    const rawTok = `rxrec_${crypto.randomBytes(24).toString('hex')}`;
+    db.mfa_recovery_requests.push({
+      id: db.mfa_recovery_requests.length + 1,
+      user_id: u.id,
+      user_role: u.role,
+      phone_verified: true,
+      token_hash: sha256Hex(rawTok),
+      status: 'pending',
+      expires_at_ms: Date.now() + 15 * 60 * 1000,
+      created_at: new Date().toISOString(),
+    });
+    const delivery = await sendTransactionalEmail(
+      u.email,
+      'Rider X - Lost Authenticator Device Recovery Link',
+      `Complete 2FA device recovery within 15 minutes: ${APP_BASE_URL}/auth/recovery?token=${rawTok}`,
+      `<p>Hi ${u.full_name},</p><p><a href="${APP_BASE_URL}/auth/recovery?token=${rawTok}">Complete 2FA Recovery</a></p>`,
+    );
+    recordAuthAudit(db, u.id, u.email, u.role, '2FA_DEVICE_RECOVERY_REQUESTED', true, delivery);
+    await saveDb(db);
+    return json(200, {
+      status: 'email_sent',
+      email_configured: delivery.configured,
+      delivered: delivery.delivered,
+      message: 'Identity confirmed. Device recovery link processed for your verified email.',
+    });
+  }
+
+  if (method === 'POST' && path === '/auth/2fa/recovery/complete') {
+    const body = await readJsonBody(req);
+    const rawTok = String(body.token || '').trim();
+    const phoneIn = normalizePhone(String(body.phone || ''));
+    const password = String(body.password || '');
+    const h = sha256Hex(rawTok);
+    const recReq = (db.mfa_recovery_requests || []).find(
+      (r) => r.token_hash === h && r.status === 'pending' && r.expires_at_ms > Date.now(),
+    );
+    if (!recReq) return json(400, { error: 'Invalid or expired recovery link.' });
+    const u = db.users.find((x) => x.id === recReq.user_id && x.is_active);
+    if (!u || phoneIn !== normalizePhone(u.phone) || !verifyPassword(password, u.password_hash)) {
+      return json(401, { error: 'Phone number or password verification failed.' });
+    }
+    recReq.status = 'completed';
+    if (db.mfa_records) db.mfa_records = db.mfa_records.filter((m) => m.user_id !== u.id);
+    revokeAllUserSessions(db, u);
+    recordAuthAudit(db, u.id, u.email, u.role, '2FA_DEVICE_RECOVERY_COMPLETED', true);
+    await saveDb(db);
+    return json(200, { recovered: true, message: '2FA cleared and previous sessions revoked. Please sign in again.' });
   }
 
   // ---- Auth: Me ----
@@ -1875,13 +2633,79 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     return json(201, { ticket });
   }
 
-  // ---- Rider X 2.0 Parity Endpoints (Wallet, Profile, Notifications, Complaints, Driver GPS, Admin CRUD) ----
-  if (method === 'POST' && path === '/auth/refresh') {
-    const token = signJwt({ sub: currentUser.id, email: currentUser.email, role: currentUser.role });
-    return json(200, { token, refresh_token: `rt_${token.slice(-16)}` });
+  // ---- Authenticated Security Overview, Regenerate Backup Codes, Disable 2FA ----
+  if (method === 'GET' && path === '/auth/security') {
+    const mfaRec = (db.mfa_records || []).find((m) => m.user_id === currentUser.id);
+    const policy = getDriverPolicy(db);
+    const requiredByPolicy = currentUser.role === 'admin' || (currentUser.role === 'driver' && policy === 'required');
+    return json(200, {
+      email: currentUser.email,
+      email_verified: Boolean(currentUser.email_verified),
+      email_verified_at: currentUser.email_verified_at || '',
+      role: currentUser.role,
+      two_factor_enabled: Boolean(mfaRec?.is_verified),
+      two_factor_required_by_policy: requiredByPolicy,
+      can_disable_2fa: !requiredByPolicy,
+      driver_2fa_policy: policy,
+      backup_codes_remaining: mfaRec?.recovery_hashes?.length || 0,
+      mfa_enrolled_at: mfaRec?.enrolled_at || '',
+      active_refresh_sessions: (db.refresh_tokens || []).filter(
+        (r) => r.user_id === currentUser.id && !r.revoked_at && r.expires_at_ms > Date.now(),
+      ).length,
+      email_configured: emailIsConfigured(),
+      email_provider: emailIsConfigured() ? EMAIL_PROVIDER : 'unconfigured',
+      recent_events: (db.auth_audit_logs || []).filter((e) => e.user_id === currentUser.id).slice(0, 20),
+    });
   }
-  if (method === 'POST' && path === '/auth/logout') {
-    return json(200, { message: 'Signed out cleanly.' });
+
+  if (method === 'POST' && path === '/auth/2fa/recovery-codes/regenerate') {
+    const body = await readJsonBody(req);
+    const password = String(body.password || '');
+    const code = String(body.code || '').trim();
+    if (!verifyPassword(password, currentUser.password_hash)) return json(401, { error: 'Incorrect password.' });
+    const rec = (db.mfa_records || []).find((m) => m.user_id === currentUser.id && m.is_verified);
+    if (!rec) return json(400, { error: 'Enable 2FA first.' });
+    const secret = decryptMfaSecret(rec.secret_enc);
+    const step = secret ? verifyTotpCode(secret, code, rec.last_used_step) : null;
+    if (step === null) return json(401, { error: 'Invalid or replayed authenticator code.' });
+    rec.last_used_step = step;
+    const codes = generateRecoveryCodes(8);
+    rec.recovery_hashes = codes.map(hashSecretCode);
+    recordAuthAudit(db, currentUser.id, currentUser.email, currentUser.role, '2FA_RECOVERY_CODES_REGENERATED', true);
+    await saveDb(db);
+    return json(200, { recovery_codes: codes, message: 'Backup recovery codes rotated.' });
+  }
+
+  if (method === 'POST' && path === '/auth/2fa/disable') {
+    if (currentUser.role === 'admin') {
+      return json(403, { error: 'Mandatory 2FA cannot be disabled for administrators.', code: 'ROLE_2FA_MANDATORY' });
+    }
+    if (currentUser.role === 'driver' && getDriverPolicy(db) === 'required') {
+      return json(403, { error: 'Driver 2FA is currently required by platform policy.', code: 'DRIVER_2FA_POLICY_REQUIRED' });
+    }
+    const body = await readJsonBody(req);
+    const password = String(body.password || '');
+    const code = String(body.code || '').trim();
+    if (!verifyPassword(password, currentUser.password_hash)) return json(401, { error: 'Incorrect password.' });
+    const rec = (db.mfa_records || []).find((m) => m.user_id === currentUser.id && m.is_verified);
+    if (!rec) return json(400, { error: '2FA is not enabled.' });
+    const secret = decryptMfaSecret(rec.secret_enc);
+    const step = secret ? verifyTotpCode(secret, code, rec.last_used_step) : null;
+    const recOk = rec.recovery_hashes.some((h) => verifySecretCode(code.toUpperCase(), h));
+    if (step === null && !recOk) return json(401, { error: 'Invalid 2FA or recovery code.' });
+    db.mfa_records = (db.mfa_records || []).filter((m) => m.user_id !== currentUser.id);
+    revokeAllUserSessions(db, currentUser);
+    const nextRt = issueRefreshToken(db, currentUser.id);
+    recordAuthAudit(db, currentUser.id, currentUser.email, currentUser.role, '2FA_DISABLED', true);
+    await saveDb(db);
+    const token = signJwt({
+      sub: currentUser.id,
+      email: currentUser.email,
+      role: currentUser.role,
+      tv: currentUser.token_version || 1,
+      mfa: false,
+    });
+    return json(200, { two_factor_enabled: false, token, refresh_token: nextRt, user: serializeUser(currentUser, db) });
   }
 
   if (method === 'GET' && path === '/passenger/profile') {

@@ -41,3 +41,11 @@ export function evaluatePasswordStrength(pw: string): {
 export function isValidUpiId(upi: string): boolean {
   return /^[a-zA-Z0-9.\-_]{2,}@[a-zA-Z]{2,}$/.test(upi.trim());
 }
+
+export function isValidTotpCode(code: string): boolean {
+  return /^\d{6}$/.test(code.trim());
+}
+
+export function isValidRecoveryCode(code: string): boolean {
+  return /^[A-Za-z0-9]{5}-[A-Za-z0-9]{5}$/.test(code.trim());
+}

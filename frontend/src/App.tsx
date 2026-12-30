@@ -12,6 +12,27 @@ const ServicesPage = lazy(() => import('./pages/ServicesPage').then((m) => ({ de
 const SafetyPage = lazy(() => import('./pages/SafetyPage').then((m) => ({ default: m.SafetyPage })));
 const ContactPage = lazy(() => import('./pages/ContactPage').then((m) => ({ default: m.ContactPage })));
 const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
+const ForgotPasswordPage = lazy(() =>
+  import('./pages/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage }))
+);
+const ResetPasswordPage = lazy(() =>
+  import('./pages/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage }))
+);
+const VerifyEmailPage = lazy(() =>
+  import('./pages/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage }))
+);
+const TwoFactorChallengePage = lazy(() =>
+  import('./pages/TwoFactorChallengePage').then((m) => ({ default: m.TwoFactorChallengePage }))
+);
+const RecoveryCodePage = lazy(() =>
+  import('./pages/RecoveryCodePage').then((m) => ({ default: m.RecoveryCodePage }))
+);
+const TwoFactorSetupPage = lazy(() =>
+  import('./pages/TwoFactorSetupPage').then((m) => ({ default: m.TwoFactorSetupPage }))
+);
+const AccountSecurityPage = lazy(() =>
+  import('./pages/AccountSecurityPage').then((m) => ({ default: m.AccountSecurityPage }))
+);
 const AdminInviteAcceptPage = lazy(() =>
   import('./pages/AdminInviteAcceptPage').then((m) => ({ default: m.AdminInviteAcceptPage }))
 );
@@ -52,6 +73,20 @@ export const App: React.FC = () => {
                 <Route path="/safety" element={<SafetyPage />} />
                 <Route path="/contact" element={<ContactPage />} />
                 <Route path="/auth" element={<AuthPage />} />
+                <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+                <Route path="/reset-password" element={<ResetPasswordPage />} />
+                <Route path="/verify-email" element={<VerifyEmailPage />} />
+                <Route path="/auth/2fa" element={<TwoFactorChallengePage />} />
+                <Route path="/auth/recovery" element={<RecoveryCodePage />} />
+                <Route path="/security/2fa" element={<TwoFactorSetupPage />} />
+                <Route
+                  path="/security"
+                  element={
+                    <ProtectedRoute allowedRoles={['passenger', 'driver', 'admin']}>
+                      <AccountSecurityPage />
+                    </ProtectedRoute>
+                  }
+                />
                 <Route path="/admin-invite" element={<AdminInviteAcceptPage />} />
 
                 <Route

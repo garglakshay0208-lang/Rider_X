@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   BadgeCheck,
   Car,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api, formatDateTime, formatINR } from '../api';
 import { Ride } from '../types';
+import { useAuth } from '../context/AuthContext';
 
 interface DriverDashPayload {
   driver: {
@@ -40,6 +42,7 @@ interface DriverDashPayload {
 }
 
 export const DriverDashboardPage: React.FC = () => {
+  const { user } = useAuth();
   const [data, setData] = useState<DriverDashPayload | null>(null);
   const [otpInputs, setOtpInputs] = useState<Record<number, string>>({});
   const [msg, setMsg] = useState('');
@@ -151,6 +154,19 @@ export const DriverDashboardPage: React.FC = () => {
           {driver.is_available ? 'Online • Accepting Rides' : 'Offline • Go Online'}
         </button>
       </div>
+
+      {(!user?.two_factor_enabled || user?.email_verified === false) && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+          <div>
+            <strong>Driver Security Policy ({user?.driver_2fa_policy === 'required' ? 'Mandatory' : 'Recommended'}):</strong>{' '}
+            {user?.email_verified === false && 'Verify your email address. '}
+            {!user?.two_factor_enabled && 'Set up Google/Microsoft Authenticator 2FA to protect your driver earnings.'}
+          </div>
+          <Link to="/security" className="font-bold text-amber-800 underline">
+            Manage 2FA &amp; Email →
+          </Link>
+        </div>
+      )}
 
       {msg && (
         <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-3 text-xs font-semibold text-emerald-200">

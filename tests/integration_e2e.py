@@ -220,20 +220,16 @@ def run_integration_suite() -> None:
         wcheck = client.get("/api/passenger/wallet", headers={"Authorization": f"Bearer {tok2}"})
         assert abs(wcheck.json()["balance"] - bal_before) < 0.01
 
-        # 7. Forgot Password + Reset + Logout
+        # 7. Non-Enumerating Forgot Password + Refresh Token Rotation + Logout Revocation
         fp = client.post("/api/auth/forgot-password", json={"email": p1_email})
-        assert fp.status_code == 200, fp.text
-        reset_code = fp.json()["verification_code_preview"]
-        rp = client.post(
-            "/api/auth/reset-password",
-            json={"email": p1_email, "code": reset_code, "new_password": "NewStrongPass!2026"},
-        )
-        assert rp.status_code == 200, rp.text
-        relogin = client.post("/api/auth/login", json={"email": p1_email, "password": "NewStrongPass!2026"})
-        assert relogin.status_code == 200, relogin.text
-
-        lo = client.post("/api/auth/logout", json={"refresh_token": rtok1})
+        assert fp.status_code == 200 and "verification_code_preview" not in fp.text, fp.text
+        ref = client.post("/api/auth/refresh", json={"refresh_token": rtok1})
+        assert ref.status_code == 200 and ref.json()["refresh_token"] != rtok1, ref.text
+        # Old rotated refresh token cannot be reused
+        assert client.post("/api/auth/refresh", json={"refresh_token": rtok1}).status_code == 401
+        lo = client.post("/api/auth/logout", json={"refresh_token": ref.json()["refresh_token"]})
         assert lo.status_code == 200
+        assert client.post("/api/auth/refresh", json={"refresh_token": ref.json()["refresh_token"]}).status_code == 401
 
     print("ALL 7 LIVE E2E INTEGRATION CHECKS PASSED (C++20 <-> PostgreSQL 18 <-> FastAPI)")
 

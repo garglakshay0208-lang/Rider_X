@@ -927,7 +927,12 @@ export const WalletPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Email</label>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Email{' '}
+                    <span className={`ml-1 text-[11px] font-semibold ${user?.email_verified ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      ({user?.email_verified ? 'Verified' : 'Unverified'})
+                    </span>
+                  </label>
                   <input
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-500"
                     value={profile.email}

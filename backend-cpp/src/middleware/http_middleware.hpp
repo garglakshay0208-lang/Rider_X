@@ -78,6 +78,47 @@ inline std::optional<riderx::security::TokenClaims> extract_auth(
     return riderx::security::verify_jwt(jwt_secret, auth_hdr.substr(7));
 }
 
+// Stateful authentication verification: enforces user is_active and token_version revocation
+inline std::optional<riderx::security::TokenClaims> extract_auth(
+    AppContext& ctx,
+    const crow::request& req
+) {
+    auto claims = extract_auth(req, ctx.config.jwt_secret);
+    if (!claims || !ctx.pool) return std::nullopt;
+    try {
+        auto lease = ctx.pool->acquire();
+        pqxx::work tx(lease.get());
+        auto res = tx.exec(
+            "SELECT is_active, token_version FROM users WHERE id = $1",
+            pqxx::params{claims->user_id}
+        );
+        if (res.empty() || !res[0]["is_active"].as<bool>()) {
+            tx.commit();
+            return std::nullopt;
+        }
+        int db_tv = res[0]["token_version"].as<int>();
+        if (claims->token_version < db_tv) {
+            tx.commit();
+            return std::nullopt;
+        }
+        if (claims->role == "admin") {
+            auto adm = tx.exec(
+                "SELECT is_suspended, token_version FROM admin_accounts WHERE user_id = $1",
+                pqxx::params{claims->user_id}
+            );
+            if (adm.empty() || adm[0]["is_suspended"].as<bool>() ||
+                !claims->mfa_verified || claims->token_version < adm[0]["token_version"].as<int>()) {
+                tx.commit();
+                return std::nullopt;
+            }
+        }
+        tx.commit();
+        return claims;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 inline std::string client_ip(const crow::request& req) {
     std::string fwd = req.get_header_value("X-Forwarded-For");
     if (!fwd.empty()) {

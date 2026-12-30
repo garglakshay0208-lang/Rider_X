@@ -26,7 +26,12 @@ api.interceptors.response.use(
     const isAuthEndpoint =
       url.includes('/auth/login') ||
       url.includes('/auth/register') ||
-      url.includes('/auth/refresh');
+      url.includes('/auth/refresh') ||
+      url.includes('/auth/reset-password') ||
+      url.includes('/auth/2fa/verify') ||
+      url.includes('/auth/2fa/enable') ||
+      url.includes('/auth/2fa/disable') ||
+      url.includes('/auth/2fa/recovery');
 
     if (status === 401 && original && !original._retry && !isAuthEndpoint) {
       const rtok = localStorage.getItem('riderx_refresh_token');

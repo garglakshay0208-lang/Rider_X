@@ -21,7 +21,7 @@ template <typename App>
 void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
     // 1. WALLET DASHBOARD, METRICS & FILTERED TRANSACTION HISTORY
     CROW_ROUTE(app, "/api/passenger/wallet").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             const char* q_type = req.url_params.get("type");
@@ -180,7 +180,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
 
     // 2. EXPLICITLY REJECT LEGACY UNVERIFIED DIRECT TOPUP ENDPOINT
     CROW_ROUTE(app, "/api/passenger/wallet/topup").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         return riderx::middleware::json_res(403, {
             {"error", "Direct unverified wallet top-up is disabled. Initiate a payment gateway order via /api/passenger/wallet/recharges and settle with verified signature or webhook."},
@@ -190,7 +190,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
 
     // 3. CREATE WALLET RECHARGE ORDER (Gateway-Backed + Idempotent; Never Auto-Credits)
     CROW_ROUTE(app, "/api/passenger/wallet/recharges").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         if (ctx.config.payment_mode == "disabled") {
             return riderx::middleware::json_res(503, {
@@ -346,7 +346,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
 
     // 3b. LIVE ORDER & UPI STATUS CHECK (Enables automatic wallet update while viewing Wallet)
     CROW_ROUTE(app, "/api/passenger/wallet/recharges/<string>/status").methods(crow::HTTPMethod::Get)([&](const crow::request& req, const std::string& order_id) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto lease = ctx.pool->acquire();
@@ -383,7 +383,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
 
     // 4. VERIFY PAYMENT SIGNATURE OR RECORD FAILED/CANCELLED GATEWAY OUTCOME
     CROW_ROUTE(app, "/api/passenger/wallet/recharges/verify").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         try {
             auto body = nlohmann::json::parse(req.body);
@@ -471,7 +471,7 @@ void register_wallet_routes(App& app, riderx::middleware::AppContext& ctx) {
 
     // 4b. SERVER-SIGNED SANDBOX CHECKOUT COMPLETION (Only active in Sandbox Test Mode, never in Live/Production!)
     CROW_ROUTE(app, "/api/passenger/wallet/recharges/sandbox-complete").methods(crow::HTTPMethod::Post)([&](const crow::request& req) {
-        auto claims = riderx::middleware::extract_auth(req, ctx.config.jwt_secret);
+        auto claims = riderx::middleware::extract_auth(ctx, req);
         if (!claims) return riderx::middleware::json_res(401, {{"error", "Unauthorized"}});
         if (ctx.config.payment_mode != "sandbox") {
             return riderx::middleware::json_res(403, {

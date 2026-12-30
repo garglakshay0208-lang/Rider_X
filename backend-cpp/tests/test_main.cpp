@@ -3,6 +3,7 @@
 #include <iostream>
 #include <string>
 
+#include "../src/config/env.hpp"
 #include "../src/security/crypto.hpp"
 #include "../src/security/rate_limiter.hpp"
 #include "../src/security/totp.hpp"
@@ -169,6 +170,48 @@ void test_wallet_paise_gateway_and_refunds() {
     std::cout << "[PASS] test_wallet_paise_gateway_and_refunds\n";
 }
 
+void test_auth_email_config_and_token_security() {
+    riderx::config::AppConfig cfg;
+    cfg.env = "production";
+    cfg.email_provider = "";
+    assert(!cfg.email_is_configured());
+
+    cfg.email_provider = "test_webhook";
+    cfg.email_test_webhook = "http://127.0.0.1:9999/email";
+    assert(!cfg.email_is_configured()); // test_webhook must NEVER be enabled in production
+
+    cfg.env = "development";
+    assert(cfg.email_is_configured());
+
+    cfg.env = "production";
+    cfg.email_provider = "resend";
+    cfg.email_api_key = "re_test_123";
+    cfg.email_from = "";
+    assert(!cfg.email_is_configured()); // Missing sender address fails closed
+    cfg.email_from = "Rider X <noreply@riderx.example>";
+    assert(cfg.email_is_configured());
+
+    // Single-use recovery codes + hashed storage + token_version propagation
+    auto rec_codes = riderx::security::generate_recovery_codes(8);
+    assert(rec_codes.size() == 8);
+    std::string h0 = riderx::security::hash_secret_code(rec_codes[0]);
+    assert(h0 != rec_codes[0]);
+    assert(riderx::security::verify_secret_code(rec_codes[0], h0));
+    assert(!riderx::security::verify_secret_code("WRONG-00000", h0));
+
+    const std::string secret = "unit_test_secret_key_with_sufficient_entropy_32b";
+    std::string tok_v2 = riderx::security::create_jwt(secret, 9, "u@riderx.in", "driver", "Driver One", 3600, "", true, 2, "access");
+    auto c2 = riderx::security::verify_jwt(secret, tok_v2);
+    assert(c2.has_value() && c2->token_version == 2 && c2->mfa_verified);
+
+    // Password reset token hash is deterministic SHA-256 and never stores plaintext
+    std::string raw_rst = "rxrst_" + riderx::security::random_hex(24);
+    std::string rst_hash = riderx::security::sha256_hex(raw_rst);
+    assert(rst_hash.size() == 64 && rst_hash != raw_rst);
+
+    std::cout << "[PASS] test_auth_email_config_and_token_security\n";
+}
+
 } // namespace
 
 int main() {
@@ -180,6 +223,7 @@ int main() {
     test_authoritative_fare_breakdown();
     test_totp_and_aes_gcm_mfa();
     test_wallet_paise_gateway_and_refunds();
-    std::cout << "ALL 8 C++ UNIT TEST SUITES PASSED\n";
+    test_auth_email_config_and_token_security();
+    std::cout << "ALL 9 C++ UNIT TEST SUITES PASSED\n";
     return 0;
 }

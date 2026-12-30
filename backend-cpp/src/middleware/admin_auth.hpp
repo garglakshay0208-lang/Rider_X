@@ -95,7 +95,7 @@ inline AdminAuthOutcome authorize_admin(
         pqxx::work tx(lease.get());
 
         auto ares = tx.exec(
-            "SELECT u.email, u.full_name, u.is_active, "
+            "SELECT u.email, u.full_name, u.is_active, u.token_version AS user_token_version, "
             "aa.admin_role, aa.is_suspended, aa.token_version, "
             "COALESCE(EXTRACT(EPOCH FROM aa.last_mfa_at)::bigint, 0) AS last_mfa_epoch, "
             "COALESCE(am.is_verified, FALSE) AS mfa_enrolled "
@@ -115,7 +115,8 @@ inline AdminAuthOutcome authorize_admin(
             tx.commit();
             return {false, 403, "Administrator account is suspended.", "ADMIN_SUSPENDED", std::nullopt};
         }
-        if (claims->token_version < r["token_version"].as<int>()) {
+        int effective_tv = std::max(r["token_version"].as<int>(), r["user_token_version"].as<int>());
+        if (claims->token_version < effective_tv) {
             tx.commit();
             return {false, 401, "Administrator session has been revoked. Please sign in again.", "SESSION_REVOKED", std::nullopt};
         }

@@ -6,6 +6,7 @@ export interface MfaChallengeResponse {
   mfa_required: true;
   mfa_setup_required: boolean;
   mfa_challenge_token: string;
+  role?: string;
   admin_role?: string;
   email?: string;
 }
@@ -14,13 +15,32 @@ export type LoginResult =
   | { status: 'authenticated'; user: User }
   | { status: 'mfa_required'; challenge: MfaChallengeResponse };
 
+const MFA_CHALLENGE_KEY = 'riderx_mfa_challenge';
+
+export function storePendingMfaChallenge(c: MfaChallengeResponse): void {
+  sessionStorage.setItem(MFA_CHALLENGE_KEY, JSON.stringify(c));
+}
+
+export function loadPendingMfaChallenge(): MfaChallengeResponse | null {
+  try {
+    const raw = sessionStorage.getItem(MFA_CHALLENGE_KEY);
+    return raw ? (JSON.parse(raw) as MfaChallengeResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingMfaChallenge(): void {
+  sessionStorage.removeItem(MFA_CHALLENGE_KEY);
+}
+
 interface AuthContextValue {
   user: User | null;
   token: string | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
   loginWithChallenge: (email: string, password: string) => Promise<LoginResult>;
-  register: (payload: Record<string, unknown>) => Promise<User>;
+  register: (payload: Record<string, unknown>) => Promise<{ user?: User; challenge?: MfaChallengeResponse }>;
   setSession: (token: string, user: User, refreshToken?: string) => void;
   logout: () => Promise<void>;
   refreshMe: () => Promise<void>;
@@ -64,6 +84,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem('riderx_token', t);
     if (rt) localStorage.setItem('riderx_refresh_token', rt);
     localStorage.setItem('riderx_user', JSON.stringify(u));
+    clearPendingMfaChallenge();
     setToken(t);
     setUser(u);
   };
@@ -72,16 +93,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleanId = identifier.trim();
     const res = await api.post('/auth/login', { identifier: cleanId, email: cleanId, password });
     if (res.data?.mfa_required) {
-      return {
-        status: 'mfa_required',
-        challenge: {
-          mfa_required: true,
-          mfa_setup_required: Boolean(res.data.mfa_setup_required),
-          mfa_challenge_token: String(res.data.mfa_challenge_token || ''),
-          admin_role: res.data.admin_role,
-          email: res.data.email,
-        },
+      const challenge: MfaChallengeResponse = {
+        mfa_required: true,
+        mfa_setup_required: Boolean(res.data.mfa_setup_required),
+        mfa_challenge_token: String(res.data.mfa_challenge_token || ''),
+        role: res.data.role,
+        admin_role: res.data.admin_role,
+        email: res.data.email,
       };
+      storePendingMfaChallenge(challenge);
+      return { status: 'mfa_required', challenge };
     }
     const { token: t, refresh_token: rt, user: u } = res.data;
     persistAuth(t, u, rt);
@@ -96,11 +117,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return res.user;
   };
 
-  const register = async (payload: Record<string, unknown>): Promise<User> => {
+  const register = async (payload: Record<string, unknown>) => {
     const res = await api.post('/auth/register', payload);
+    if (res.data?.mfa_required) {
+      const challenge: MfaChallengeResponse = {
+        mfa_required: true,
+        mfa_setup_required: Boolean(res.data.mfa_setup_required),
+        mfa_challenge_token: String(res.data.mfa_challenge_token || ''),
+        role: res.data.role,
+        email: res.data.email,
+      };
+      storePendingMfaChallenge(challenge);
+      return { challenge };
+    }
     const { token: t, refresh_token: rt, user: u } = res.data;
     persistAuth(t, u, rt);
-    return u;
+    return { user: u };
   };
 
   const setSession = (t: string, u: User, rt?: string) => {
@@ -119,6 +151,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem('riderx_token');
     localStorage.removeItem('riderx_refresh_token');
     localStorage.removeItem('riderx_user');
+    clearPendingMfaChallenge();
     setToken(null);
     setUser(null);
   };
@@ -132,8 +165,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 };
 
-export function useAuth(): AuthContextValue {
+export const useAuth = () => {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
   return ctx;
-}
+};

@@ -91,6 +91,19 @@ export const DashboardPage: React.FC = () => {
         </Link>
       </div>
 
+      {(user?.email_verified === false || !user?.two_factor_enabled) && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+          <div>
+            <strong>Account Security Notice:</strong>{' '}
+            {user?.email_verified === false && 'Your email is not yet verified. '}
+            {!user?.two_factor_enabled && 'Enable Two-Step Verification (TOTP) for stronger protection.'}
+          </div>
+          <Link to="/security" className="font-bold text-amber-800 underline">
+            Open Security Settings →
+          </Link>
+        </div>
+      )}
+
       {/* Active Ride Alert if any */}
       {activeRide && (
         <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

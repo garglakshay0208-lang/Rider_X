@@ -60,6 +60,10 @@ export const AdminSecurityPanel: React.FC = () => {
   const [admins, setAdmins] = useState<AdminAccountRow[]>([]);
   const [invitations, setInvitations] = useState<InvitationRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditRow[]>([]);
+  const [driverPolicy, setDriverPolicy] = useState<'recommended' | 'required'>('recommended');
+  const [recoveryQueue, setRecoveryQueue] = useState<
+    { id: number; full_name: string; email: string; user_role: string; status: string; phone_verified: boolean; created_at: string }[]
+  >([]);
   const [health, setHealth] = useState<{ status?: string; database_connected?: boolean; ai_service_connected?: boolean } | null>(null);
 
   const [inviteEmail, setInviteEmail] = useState('');
@@ -73,21 +77,28 @@ export const AdminSecurityPanel: React.FC = () => {
 
   const loadAll = async () => {
     try {
-      const [secRes, invRes, healthRes] = await Promise.allSettled([
+      const [secRes, invRes, healthRes, recRes] = await Promise.allSettled([
         api.get('/admin/security/overview'),
         api.get('/admin/invitations'),
         api.get('/health'),
+        api.get('/admin/mfa/recovery-requests'),
       ]);
       if (secRes.status === 'fulfilled') {
         setCurrentAdmin(secRes.value.data.current_admin);
         setAdmins(secRes.value.data.admins || []);
         setAuditLogs(secRes.value.data.audit_logs || []);
+        if (secRes.value.data.driver_2fa_policy) {
+          setDriverPolicy(secRes.value.data.driver_2fa_policy);
+        }
       }
       if (invRes.status === 'fulfilled') {
         setInvitations(invRes.value.data.invitations || []);
       }
       if (healthRes.status === 'fulfilled') {
         setHealth(healthRes.value.data);
+      }
+      if (recRes.status === 'fulfilled') {
+        setRecoveryQueue(recRes.value.data.recovery_requests || []);
       }
     } catch {
       // ignore initial partial permissions errors
@@ -469,6 +480,85 @@ export const AdminSecurityPanel: React.FC = () => {
         <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 text-xs text-slate-400 flex items-center gap-2">
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
           Admin provisioning and role management are restricted to authenticated SUPER_ADMIN accounts.
+        </div>
+      )}
+
+      {/* Super Admin Driver 2FA Policy & Lost-Device Recovery Approvals */}
+      {isSuperAdmin && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
+            <div className="text-sm font-bold text-white">Driver 2FA Platform Policy</div>
+            <p className="text-xs text-slate-400">
+              Choose whether Drivers are encouraged (Recommended) or forced (Required) to enroll TOTP 2FA. Admins always require mandatory 2FA.
+            </p>
+            <div className="flex gap-2">
+              {(['recommended', 'required'] as const).map((pol) => (
+                <button
+                  key={pol}
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setFeedback(null);
+                    try {
+                      await api.put('/admin/security/driver-policy', { driver_2fa_policy: pol });
+                      setDriverPolicy(pol);
+                      setFeedback({ type: 'ok', text: `Driver 2FA policy set to ${pol}.` });
+                      await loadAll();
+                    } catch (err: any) {
+                      setFeedback({ type: 'err', text: err?.response?.data?.error || 'Could not update policy (re-verify recent MFA first).' });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className={`rounded px-3 py-1.5 text-xs font-bold capitalize ${
+                    driverPolicy === pol ? 'bg-amber-400 text-slate-950' : 'border border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {pol}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-2">
+            <div className="text-sm font-bold text-white">Pending Lost-Device 2FA Recovery Requests</div>
+            {recoveryQueue.filter((r) => r.status === 'pending_admin_review').length === 0 ? (
+              <div className="text-xs text-slate-400 py-2">No pending lost-device approvals.</div>
+            ) : (
+              <div className="space-y-2">
+                {recoveryQueue
+                  .filter((r) => r.status === 'pending_admin_review')
+                  .map((r) => (
+                    <div key={r.id} className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/60 p-2.5 text-xs">
+                      <div>
+                        <div className="font-semibold text-white">{r.full_name} ({r.user_role})</div>
+                        <div className="text-[11px] text-slate-400">{r.email} • Phone match: {r.phone_verified ? 'Yes' : 'No'}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await api.post(`/admin/mfa/recovery-requests/${r.id}/approve`, {});
+                            setFeedback({ type: 'ok', text: `Approved 2FA reset for ${r.email}. All prior sessions revoked.` });
+                            await loadAll();
+                          } catch (err: any) {
+                            setFeedback({ type: 'err', text: err?.response?.data?.error || 'Approval requires recent Super Admin MFA verification.' });
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="rounded bg-emerald-500 px-3 py-1 text-[11px] font-bold text-slate-950"
+                      >
+                        Approve Reset
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

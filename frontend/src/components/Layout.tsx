@@ -7,6 +7,7 @@ import {
   Compass,
   History,
   Home,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -36,18 +37,21 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     { to: '/history', label: 'Travel History', icon: History },
     { to: '/analytics', label: 'Expense Analytics', icon: BarChart3 },
     { to: '/wallet', label: 'Wallet & Hub', icon: Wallet },
+    { to: '/security', label: 'Security & 2FA', icon: KeyRound },
   ];
 
   const driverLinks = [
     { to: '/driver', label: 'Driver Console', icon: Car },
     { to: '/dashboard', label: 'Passenger View', icon: LayoutDashboard },
     { to: '/rides', label: 'Active Trips', icon: Activity },
+    { to: '/security', label: 'Security & 2FA', icon: KeyRound },
   ];
 
   const adminLinks = [
     { to: '/admin', label: 'Admin Console', icon: ShieldCheck },
     { to: '/book', label: 'Route Simulator', icon: Compass },
     { to: '/rides', label: 'All Bookings', icon: Navigation },
+    { to: '/security', label: 'Security & 2FA', icon: KeyRound },
   ];
 
   const links =
@@ -70,7 +74,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
         <div className="mb-5 rounded-lg border p-3" style={{ borderColor: 'var(--rx-border-subtle)' }}>
           <div className="text-sm font-semibold truncate">{user.full_name}</div>
-          <div className="text-xs opacity-65 capitalize mt-0.5">{user.role}</div>
+          <div className="text-xs opacity-65 capitalize mt-0.5 flex items-center justify-between gap-2">
+            <span>{user.role}</span>
+            <Link to="/security" className="text-[11px] font-semibold rx-accent-text hover:underline">
+              {user.two_factor_enabled ? '2FA On' : '2FA Off'}
+            </Link>
+          </div>
           {user.role === 'passenger' && (
             <div
               className="mt-2.5 flex items-center justify-between border-t pt-2 text-xs"

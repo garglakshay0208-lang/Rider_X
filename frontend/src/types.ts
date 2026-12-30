@@ -29,6 +29,11 @@ export interface User {
   phone: string;
   role: UserRole;
   avatar_color: string;
+  email_verified?: boolean;
+  email_verified_at?: string;
+  two_factor_enabled?: boolean;
+  two_factor_required_by_policy?: boolean;
+  driver_2fa_policy?: 'recommended' | 'required';
   wallet_balance: number;
   driver?: DriverSummary;
   admin?: AdminProfileSummary;

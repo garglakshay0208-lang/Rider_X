@@ -86,7 +86,7 @@ inline crow::response handle_mfa_verify_impl(
         nlohmann::json recovery_arr = nlohmann::json::parse(r["recovery_json"].as<std::string>("[]"));
 
         if (!totp_code.empty()) {
-            auto secret_opt = riderx::security::decrypt_mfa_secret(ctx.config.jwt_secret, r["secret_enc"].as<std::string>());
+            auto secret_opt = riderx::services::decrypt_mfa_secret_with_fallback(ctx.config, r["secret_enc"].as<std::string>());
             if (secret_opt) {
                 auto step_opt = riderx::security::verify_totp_code(*secret_opt, totp_code, matched_step);
                 if (step_opt) {
@@ -132,10 +132,15 @@ inline crow::response handle_mfa_verify_impl(
             riderx::middleware::record_admin_audit(tx, claims->user_id, email, admin_role, "ADMIN_MFA_RECOVERY_USED", "admin_mfa", std::to_string(claims->user_id), {{"remaining_codes", recovery_arr.size()}}, ip);
         }
 
-        int tok_ver = r["token_version"].as<int>();
+        int tok_ver = effective_user_token_version(tx, claims->user_id, "admin");
         std::string full_name = r["full_name"].as<std::string>();
-        nlohmann::json user_obj = fetch_user_profile_json(tx, claims->user_id);
+        nlohmann::json user_obj = fetch_user_profile_json(tx, claims->user_id, &ctx.config);
         std::string rt = issue_refresh_token(tx, claims->user_id);
+        riderx::services::record_auth_audit(
+            tx, claims->user_id, email, "admin",
+            is_enrollment_confirm ? "2FA_ENABLED" : (!rec_code.empty() ? "2FA_RECOVERY_USED" : "LOGIN_2FA_SUCCESS"),
+            true, {{"admin_role", admin_role}}, ip
+        );
         tx.commit();
 
         std::string jwt = riderx::security::create_jwt(
@@ -268,28 +273,13 @@ void register_admin_security_routes(App& app, riderx::middleware::AppContext& ct
             }
 
             std::string email = adm[0]["email"].as<std::string>();
-            std::string secret = riderx::security::generate_totp_secret(20);
-            std::string secret_enc = riderx::security::encrypt_mfa_secret(ctx.config.jwt_secret, secret);
-            auto rec_codes = riderx::security::generate_recovery_codes(8);
-
-            nlohmann::json hashed_rec = nlohmann::json::array();
-            for (const auto& rc : rec_codes) {
-                hashed_rec.push_back(riderx::security::hash_secret_code(rc));
-            }
-
-            tx.exec(
-                "INSERT INTO admin_mfa (user_id, secret_enc, is_verified, recovery_hashes_json, updated_at) "
-                "VALUES ($1, $2, FALSE, $3::jsonb, NOW()) "
-                "ON CONFLICT (user_id) DO UPDATE SET secret_enc = EXCLUDED.secret_enc, is_verified = FALSE, "
-                "recovery_hashes_json = EXCLUDED.recovery_hashes_json, last_used_step = 0, failed_attempts = 0, updated_at = NOW()",
-                pqxx::params{claims->user_id, secret_enc, hashed_rec.dump()}
-            );
+            auto enrolled = riderx::services::create_mfa_enrollment_in_table(tx, ctx.config, claims->user_id, email, "admin");
             tx.commit();
 
             return riderx::middleware::json_res(200, {
-                {"secret_base32", secret},
-                {"otpauth_uri", riderx::security::build_otpauth_uri("RiderX", email, secret)},
-                {"recovery_codes", rec_codes}
+                {"secret_base32", enrolled.secret_base32},
+                {"otpauth_uri", enrolled.otpauth_uri},
+                {"recovery_codes", enrolled.recovery_codes}
             });
         } catch (...) {
             return riderx::middleware::json_res(400, {{"error", "Could not initialize MFA enrollment."}});
@@ -618,6 +608,7 @@ void register_admin_security_routes(App& app, riderx::middleware::AppContext& ct
                 }
             }
 
+            std::string driver_policy = riderx::services::get_driver_2fa_policy(tx, ctx.config);
             tx.commit();
             return riderx::middleware::json_res(200, {
                 {"current_admin", {
@@ -628,6 +619,7 @@ void register_admin_security_routes(App& app, riderx::middleware::AppContext& ct
                     {"permissions", auth.admin->permissions},
                     {"last_mfa_epoch", auth.admin->last_mfa_epoch}
                 }},
+                {"driver_2fa_policy", driver_policy},
                 {"admins", admins_arr},
                 {"audit_logs", logs_arr}
             });
@@ -740,6 +732,129 @@ void register_admin_security_routes(App& app, riderx::middleware::AppContext& ct
             return riderx::middleware::json_res(200, {{"revoked_user_id", target_uid}});
         } catch (...) {
             return riderx::middleware::json_res(400, {{"error", "Could not revoke admin sessions."}});
+        }
+    });
+
+    // 13. LOST 2FA DEVICE RECOVERY REVIEW QUEUE (SUPER_ADMIN / admins:manage)
+    CROW_ROUTE(app, "/api/admin/mfa/recovery-requests").methods(crow::HTTPMethod::Get)([&](const crow::request& req) {
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "admins:manage");
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
+        try {
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            auto res = tx.exec(
+                "SELECT mr.id, mr.user_id, mr.user_role, mr.phone_verified, mr.status, mr.review_notes, "
+                "mr.expires_at, mr.created_at, u.full_name, u.email, u.phone "
+                "FROM mfa_recovery_requests mr JOIN users u ON u.id = mr.user_id "
+                "ORDER BY mr.created_at DESC LIMIT 50"
+            );
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& r : res) {
+                arr.push_back({
+                    {"id", r["id"].as<int>()},
+                    {"user_id", r["user_id"].as<int>()},
+                    {"user_role", r["user_role"].as<std::string>()},
+                    {"full_name", r["full_name"].as<std::string>()},
+                    {"email", r["email"].as<std::string>()},
+                    {"phone", r["phone"].as<std::string>()},
+                    {"phone_verified", r["phone_verified"].as<bool>()},
+                    {"status", r["status"].as<std::string>()},
+                    {"review_notes", r["review_notes"].as<std::string>()},
+                    {"expires_at", r["expires_at"].as<std::string>()},
+                    {"created_at", r["created_at"].as<std::string>()}
+                });
+            }
+            tx.commit();
+            return riderx::middleware::json_res(200, {{"recovery_requests", arr}});
+        } catch (...) {
+            return riderx::middleware::json_res(500, {{"error", "Failed to load 2FA recovery queue."}});
+        }
+    });
+
+    CROW_ROUTE(app, "/api/admin/mfa/recovery-requests/<int>/approve").methods(crow::HTTPMethod::Post)([&](const crow::request& req, int req_id) {
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "admins:manage", 900);
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
+        if (auth.admin->admin_role != "SUPER_ADMIN") {
+            return riderx::middleware::json_res(403, {{"error", "Only SUPER_ADMIN may approve 2FA device resets."}});
+        }
+        try {
+            auto body = req.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(req.body);
+            std::string notes = riderx::validators::trim(body.value("notes", "Approved by Super Admin after identity check"));
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+
+            auto rres = tx.exec(
+                "SELECT mr.user_id, mr.user_role, mr.status, u.email "
+                "FROM mfa_recovery_requests mr JOIN users u ON u.id = mr.user_id "
+                "WHERE mr.id = $1 FOR UPDATE OF mr",
+                pqxx::params{req_id}
+            );
+            if (rres.empty() || rres[0]["status"].as<std::string>() != "pending_admin_review") {
+                tx.commit();
+                return riderx::middleware::json_res(404, {{"error", "Pending recovery request not found."}});
+            }
+            int uid = rres[0]["user_id"].as<int>();
+            std::string target_role = rres[0]["user_role"].as<std::string>();
+            std::string target_email = rres[0]["email"].as<std::string>();
+            std::string mfa_table = riderx::services::mfa_table_for_role(target_role);
+
+            tx.exec(
+                "UPDATE mfa_recovery_requests SET status = 'completed', reviewed_by_user_id = $2, review_notes = $3, completed_at = NOW() WHERE id = $1",
+                pqxx::params{req_id, auth.admin->user_id, notes}
+            );
+            tx.exec(
+                "UPDATE " + mfa_table + " SET is_verified = FALSE, secret_enc = '', recovery_hashes_json = '[]'::jsonb, last_used_step = 0, updated_at = NOW() WHERE user_id = $1",
+                pqxx::params{uid}
+            );
+            revoke_all_user_sessions(tx, uid, target_role);
+
+            riderx::middleware::record_admin_audit(
+                tx, auth.admin->user_id, auth.admin->email, auth.admin->admin_role,
+                "MFA_RECOVERY_APPROVED", "mfa_recovery_request", std::to_string(req_id),
+                {{"target_user_id", uid}, {"target_email", target_email}, {"notes", notes}},
+                riderx::middleware::client_ip(req)
+            );
+            riderx::services::record_auth_audit(
+                tx, uid, target_email, target_role, "2FA_DEVICE_RECOVERY_COMPLETED", true,
+                {{"approved_by_super_admin", auth.admin->email}}, riderx::middleware::client_ip(req)
+            );
+            tx.commit();
+            return riderx::middleware::json_res(200, {{"approved", true}, {"recovery_request_id", req_id}});
+        } catch (...) {
+            return riderx::middleware::json_res(400, {{"error", "Could not approve recovery request."}});
+        }
+    });
+
+    // 14. UPDATE DRIVER 2FA POLICY (SUPER_ADMIN Only + Recent MFA)
+    CROW_ROUTE(app, "/api/admin/security/driver-policy").methods(crow::HTTPMethod::Put)([&](const crow::request& req) {
+        auto auth = riderx::middleware::authorize_admin(ctx, req, "system:config", 900);
+        if (!auth.ok) return riderx::middleware::json_res(auth.http_status, {{"error", auth.error}, {"code", auth.code}});
+        if (auth.admin->admin_role != "SUPER_ADMIN") {
+            return riderx::middleware::json_res(403, {{"error", "Only SUPER_ADMIN may update platform 2FA policy."}});
+        }
+        try {
+            auto body = nlohmann::json::parse(req.body);
+            std::string next_pol = riderx::validators::trim(body.value("driver_2fa_policy", "recommended"));
+            if (next_pol != "recommended" && next_pol != "required") {
+                return riderx::middleware::json_res(400, {{"error", "driver_2fa_policy must be 'recommended' or 'required'."}});
+            }
+            auto lease = ctx.pool->acquire();
+            pqxx::work tx(lease.get());
+            tx.exec(
+                "INSERT INTO platform_security_settings (setting_key, setting_value, updated_by_user_id, updated_at) "
+                "VALUES ('driver_2fa_policy', $1, $2, NOW()) "
+                "ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = NOW()",
+                pqxx::params{next_pol, auth.admin->user_id}
+            );
+            riderx::middleware::record_admin_audit(
+                tx, auth.admin->user_id, auth.admin->email, auth.admin->admin_role,
+                "DRIVER_2FA_POLICY_UPDATED", "platform_setting", "driver_2fa_policy",
+                {{"driver_2fa_policy", next_pol}}, riderx::middleware::client_ip(req)
+            );
+            tx.commit();
+            return riderx::middleware::json_res(200, {{"driver_2fa_policy", next_pol}});
+        } catch (...) {
+            return riderx::middleware::json_res(400, {{"error", "Failed to update driver 2FA policy."}});
         }
     });
 }
