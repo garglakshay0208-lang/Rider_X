@@ -518,7 +518,7 @@ void register_portal_routes(App& app, riderx::middleware::AppContext& ctx, Track
             );
 
             auto users = tx.exec(
-                "SELECT u.id, u.full_name, u.email, u.phone, u.role, COALESCE(w.balance, 0) AS wallet_balance, u.is_active, u.created_at "
+                "SELECT u.id, u.full_name, u.email, u.phone, u.role, COALESCE(w.balance_paise / 100.0, 0.0) AS wallet_balance, u.is_active, u.created_at "
                 "FROM users u LEFT JOIN wallets w ON w.user_id = u.id ORDER BY u.id ASC"
             );
             nlohmann::json users_arr = nlohmann::json::array();

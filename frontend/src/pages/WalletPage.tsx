@@ -167,7 +167,7 @@ export const WalletPage: React.FC = () => {
 
   useEffect(() => {
     loadAll();
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     if (!loading) {

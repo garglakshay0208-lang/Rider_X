@@ -13,6 +13,7 @@
 #include "../security/totp.hpp"
 #include "../services/email_service.hpp"
 #include "../services/mfa_service.hpp"
+#include "../services/wallet_ledger.hpp"
 #include "../utils/logger.hpp"
 #include "../validators/validators.hpp"
 
@@ -40,7 +41,7 @@ inline nlohmann::json fetch_user_profile_json(pqxx::work& tx, int uid, const rid
     auto ures = tx.exec(
         "SELECT u.id, u.full_name, u.email, u.phone, u.role, u.avatar_color, "
         "u.email_verified, COALESCE(u.email_verified_at::text, '') AS email_verified_at, "
-        "COALESCE(w.balance, 0.0) AS wallet_balance "
+        "COALESCE(w.balance_paise / 100.0, 0.0) AS wallet_balance "
         "FROM users u LEFT JOIN wallets w ON w.user_id = u.id WHERE u.id = $1",
         pqxx::params{uid}
     );
@@ -397,14 +398,8 @@ void register_auth_routes(App& app, riderx::middleware::AppContext& ctx) {
             );
             int uid = ures[0]["id"].as<int>();
 
-            // Initialize normalized Wallet & Passenger/Driver profiles
-            tx.exec("INSERT INTO wallets (user_id, balance) VALUES ($1, 2000.00)", pqxx::params{uid});
-            auto wres = tx.exec("SELECT id FROM wallets WHERE user_id = $1", pqxx::params{uid});
-            tx.exec(
-                "INSERT INTO wallet_transactions (wallet_id, tx_type, amount, balance_after, description) "
-                "VALUES ($1, 'credit', 2000.00, 2000.00, 'Welcome Mobility Credit')",
-                pqxx::params{wres[0]["id"].as<int>()}
-            );
+            // Initialize normalized Wallet (starts strictly at ₹0) & Passenger/Driver profiles
+            riderx::services::lock_and_sync_wallet(tx, uid);
             tx.exec("INSERT INTO passengers (user_id) VALUES ($1)", pqxx::params{uid});
 
             if (role == "driver") {

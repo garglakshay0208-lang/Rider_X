@@ -281,6 +281,7 @@ interface DbState {
   driver_2fa_policy?: 'recommended' | 'required';
   wallet_txs?: StoredWalletTx[];
   recharges?: StoredWalletRecharge[];
+  wallet_default_zero_migrated?: boolean;
 }
 
 // ---------- Crypto, TOTP & Email Helpers ----------
@@ -854,11 +855,15 @@ function buildInitialState(): DbState {
     });
   });
 
+  const maxUserId = users.reduce((m, u) => Math.max(m, u.id), 0);
+  const maxDriverId = drivers.reduce((m, d) => Math.max(m, d.id), 0);
+  const maxDocId = driver_docs.reduce((m, d) => Math.max(m, d.id), 0);
+
   return {
     next_ids: {
-      user: users.length + 1,
-      driver: drivers.length + 1,
-      doc: driver_docs.length + 1,
+      user: maxUserId + 1,
+      driver: maxDriverId + 1,
+      doc: maxDocId + 1,
       ride: 1,
       payment: 1,
       ticket: 1,
@@ -872,7 +877,74 @@ function buildInitialState(): DbState {
     payments: [],
     tickets: [],
     reset_codes: [],
+    wallet_default_zero_migrated: true,
   };
+}
+
+function normalizeLegacyDefaultWallets(db: DbState): boolean {
+  let changed = false;
+  const minNextUserId = db.users.reduce((m, u) => Math.max(m, u.id), 0) + 1;
+  if (!db.next_ids.user || db.next_ids.user < minNextUserId) {
+    db.next_ids.user = minNextUserId;
+    changed = true;
+  }
+
+  // Heal any historical ID collision where a passenger received driver uid 11
+  const seenIds = new Map<number, StoredUser>();
+  for (const u of db.users) {
+    const first = seenIds.get(u.id);
+    if (!first) {
+      seenIds.set(u.id, u);
+      continue;
+    }
+    const oldId = u.id;
+    const newId = db.next_ids.user++;
+    u.id = newId;
+    changed = true;
+    for (const r of db.rides) {
+      if (r.passenger_id === oldId && u.role !== 'driver') r.passenger_id = newId;
+    }
+    for (const p of db.payments) {
+      if (p.passenger_id === oldId && u.role !== 'driver') p.passenger_id = newId;
+    }
+    for (const rec of db.recharges || []) {
+      if (rec.user_id === oldId && u.role !== 'driver') rec.user_id = newId;
+    }
+    for (const tx of db.wallet_txs || []) {
+      if (tx.user_id === oldId && u.role !== 'driver') tx.user_id = newId;
+    }
+    for (const ev of db.email_verifications || []) {
+      if (ev.email === u.email) ev.user_id = newId;
+    }
+    for (const rc of db.reset_codes || []) {
+      if (rc.email === u.email) rc.user_id = newId;
+    }
+    if (first.email.endsWith('@riderx.ai') && first.role === 'driver' && first.wallet_balance > 0) {
+      u.wallet_balance = first.wallet_balance;
+      first.wallet_balance = 0;
+    }
+  }
+
+  if (!db.wallet_default_zero_migrated) {
+    for (const u of db.users) {
+      const hasTx = (db.wallet_txs || []).some((t) => t.user_id === u.id);
+      const hasPaidRec = (db.recharges || []).some((r) => r.user_id === u.id && r.status === 'paid');
+      const hasWalletRide = db.rides.some(
+        (r) =>
+          r.passenger_id === u.id &&
+          r.payment_method === 'wallet' &&
+          (r.payment_status === 'paid' || r.payment_status === 'refunded'),
+      );
+      if (u.wallet_balance === 2500 && !hasTx && !hasPaidRec && !hasWalletRide) {
+        u.wallet_balance = 0;
+        changed = true;
+      }
+    }
+    db.wallet_default_zero_migrated = true;
+    changed = true;
+  }
+
+  return changed;
 }
 
 // ---------- Persistent Storage (Netlify Blobs + local fallback) ----------
@@ -884,6 +956,9 @@ async function loadDb(): Promise<DbState> {
     const store = getStore({ name: 'riderx-state', consistency: 'strong' });
     const existing = (await store.get('db', { type: 'json' })) as DbState | null;
     if (existing && Array.isArray(existing.users) && Array.isArray(existing.vehicles)) {
+      if (normalizeLegacyDefaultWallets(existing)) {
+        await store.setJSON('db', existing);
+      }
       return existing;
     }
     const fresh = buildInitialState();
@@ -892,6 +967,8 @@ async function loadDb(): Promise<DbState> {
   } catch {
     if (!fallbackMemoryDb) {
       fallbackMemoryDb = buildInitialState();
+    } else {
+      normalizeLegacyDefaultWallets(fallbackMemoryDb);
     }
     return fallbackMemoryDb;
   }
@@ -1425,7 +1502,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       password_hash: hashPassword(password),
       role,
       avatar_color: colors[userId % colors.length],
-      wallet_balance: 2500,
+      wallet_balance: 0,
       is_active: true,
       email_verified: false,
       token_version: 1,
@@ -2062,7 +2139,39 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     let payStatus: 'pending' | 'paid' = 'pending';
 
     if (paymentTiming === 'pre_ride' && paymentMethod) {
-      txRef = `TXN-RX-${Date.now().toString().slice(-6)}`;
+      if (paymentMethod === 'wallet') {
+        const balPaise = Math.round(currentUser.wallet_balance * 100);
+        const amtPaise = Math.round(estFare * 100);
+        if (balPaise < amtPaise) {
+          const shortfall = ((amtPaise - balPaise) / 100).toFixed(2);
+          return json(400, {
+            error: `Insufficient wallet balance (INR ${(balPaise / 100).toFixed(2)}). Add at least INR ${shortfall} via UPI or choose another payment method.`,
+            code: 'INSUFFICIENT_WALLET_BALANCE',
+          });
+        }
+        const nextPaise = balPaise - amtPaise;
+        currentUser.wallet_balance = nextPaise / 100;
+        txRef = `WAL-RX-${Date.now().toString().slice(-6)}`;
+        db.wallet_txs = db.wallet_txs || [];
+        db.next_ids.wallet_tx = db.next_ids.wallet_tx || 1;
+        db.wallet_txs.unshift({
+          id: db.next_ids.wallet_tx++,
+          user_id: currentUser.id,
+          booking_id: rideId,
+          booking_code: bookingCode,
+          tx_type: 'debit',
+          category: 'ride_payment',
+          balance_bucket: 'cash',
+          status: 'completed',
+          amount: estFare,
+          balance_after: currentUser.wallet_balance,
+          description: `Ride fare settled via Rider X Wallet (${bookingCode})`,
+          gateway_ref: txRef,
+          created_at: now,
+        });
+      } else {
+        txRef = `TXN-RX-${Date.now().toString().slice(-6)}`;
+      }
       paidAt = now;
       payStatus = 'paid';
       db.payments.push({

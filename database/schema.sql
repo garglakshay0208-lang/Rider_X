@@ -21,7 +21,7 @@ CREATE TABLE users (
     password_hash VARCHAR(255) NOT NULL,
     role VARCHAR(20) NOT NULL CHECK (role IN ('passenger', 'driver', 'admin')),
     avatar_color VARCHAR(20) DEFAULT '#06B6D4',
-    wallet_balance NUMERIC(10, 2) DEFAULT 1500.00,
+    wallet_balance NUMERIC(10, 2) DEFAULT 0.00,
     is_active BOOLEAN DEFAULT TRUE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     PRIMARY KEY (phone, email)

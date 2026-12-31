@@ -222,7 +222,10 @@ def run_integration_suite() -> None:
 
         # 7. Non-Enumerating Forgot Password + Refresh Token Rotation + Logout Revocation
         fp = client.post("/api/auth/forgot-password", json={"email": p1_email})
-        assert fp.status_code == 200 and "verification_code_preview" not in fp.text, fp.text
+        if fp.status_code == 503:
+            assert fp.json().get("code") == "EMAIL_PROVIDER_UNCONFIGURED", fp.text
+        else:
+            assert fp.status_code == 200 and "verification_code_preview" not in fp.text, fp.text
         ref = client.post("/api/auth/refresh", json={"refresh_token": rtok1})
         assert ref.status_code == 200 and ref.json()["refresh_token"] != rtok1, ref.text
         # Old rotated refresh token cannot be reused

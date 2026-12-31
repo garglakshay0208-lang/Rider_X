@@ -68,8 +68,13 @@ def run_wallet_suite() -> None:
         )
         assert reg.status_code == 201, reg.text
         tok = reg.json()["token"]
+        rtok = reg.json()["refresh_token"]
         uid = reg.json()["user"]["id"]
+        assert reg.json()["user"]["wallet_balance"] == 0, f"Expected initial balance 0, got {reg.json()['user']}"
         hdr = {"Authorization": f"Bearer {tok}"}
+
+        me0 = client.get("/api/auth/me", headers=hdr)
+        assert me0.status_code == 200 and me0.json()["user"]["wallet_balance"] == 0, me0.text
 
         # 2. Legacy direct unverified topup endpoint MUST be rejected (403)
         legacy = client.post("/api/passenger/wallet/topup", headers=hdr, json={"amount": 5000})
@@ -79,7 +84,9 @@ def run_wallet_suite() -> None:
         # 3. Initial wallet state: INR 0 cash balance, empty ledger
         w0 = client.get("/api/passenger/wallet", headers=hdr)
         assert w0.status_code == 200, w0.text
+        assert w0.json()["balance"] == 0
         assert w0.json()["balance_paise"] == 0
+        assert w0.json()["transactions"] == []
         assert w0.json()["gateway"]["configured"] is True
 
         # 4. Book a ride using Wallet pre-ride with 0 balance -> MUST fail (400 insufficient balance)
@@ -315,6 +322,18 @@ def run_wallet_suite() -> None:
         # After 4 x INR 100 recharges -> exact INR 2,400 (240000 paise)
         w_after_conc = client.get("/api/passenger/wallet", headers=hdr).json()
         assert w_after_conc["balance_paise"] == 240000, f"Concurrent race drift: {w_after_conc}"
+
+        # 9b. Logout + Re-Login persistence: balance before logout (INR 2,400) MUST remain exact after signing back in!
+        lo = client.post("/api/auth/logout", json={"refresh_token": rtok})
+        assert lo.status_code == 200, lo.text
+        relogin = client.post("/api/auth/login", json={"identifier": p_email, "password": p_pw})
+        assert relogin.status_code == 200, relogin.text
+        assert abs(relogin.json()["user"]["wallet_balance"] - 2400.0) < 0.001, relogin.json()["user"]
+        tok = relogin.json()["token"]
+        hdr = {"Authorization": f"Bearer {tok}"}
+        me_re = client.get("/api/auth/me", headers=hdr)
+        assert me_re.status_code == 200 and abs(me_re.json()["user"]["wallet_balance"] - 2400.0) < 0.001, me_re.text
+        assert client.get("/api/passenger/wallet", headers=hdr).json()["balance_paise"] == 240000
 
         # 10. Check Transaction History filters (`recharge`, `ride_payment`, `refund`, `failed`)
         tx_failed = client.get("/api/passenger/wallet?status=failed", headers=hdr).json()["transactions"]
