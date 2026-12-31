@@ -450,13 +450,6 @@ export const AuthPage: React.FC = () => {
               >
                 Captain Login
               </button>
-              <Link
-                to="/forgot-password"
-                className="rounded-md border px-3 py-1 font-medium hover:opacity-90"
-                style={{ borderColor: 'var(--rx-border-subtle)' }}
-              >
-                Forgot Password
-              </Link>
               <button
                 type="button"
                 onClick={() => navigate('/admin-invite')}
