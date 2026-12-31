@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { api, formatINR } from '../api';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { PublicNavbar } from '../components/PublicNavbar';
 import { PublicFooter } from '../components/PublicFooter';
 import { RideMap } from '../components/RideMap';
@@ -13,6 +14,7 @@ import { RouteAnalysisResponse, RouteOption, SavedLocation, VehicleCategory } fr
 
 export const HomePage: React.FC = () => {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const navigate = useNavigate();
 
   const [vehicles, setVehicles] = useState<VehicleCategory[]>([]);
@@ -107,22 +109,25 @@ export const HomePage: React.FC = () => {
       <section className="mx-auto max-w-7xl w-full px-4 sm:px-6 py-8 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-6 space-y-5">
           <h1 className="text-3xl sm:text-5xl font-bold tracking-tight leading-[1.12]">
-            Compare four routes before you book a ride.
+            {t('Compare four routes before you book a ride.', 'सवारी बुक करने से पहले 4 रास्ते और पक्का किराया देखें।')}
           </h1>
 
           <p className="text-sm sm:text-base opacity-80 max-w-xl leading-relaxed">
-            Enter a pickup and drop-off to view road distance, traffic delay estimates, and exact itemized fares across two-wheelers, auto rickshaws, sedans, SUVs, and vans.
+            {t(
+              'Enter a pickup and drop-off to view road distance, traffic delay estimates, and exact itemized fares across two-wheelers, auto rickshaws, sedans, SUVs, and vans.',
+              'पिकअप और जाने की जगह डालें और बाइक, ऑटो, ई-रिक्शा, सेडान, SUV और वैन का पक्का किराया व समय तुरंत देखें।',
+            )}
           </p>
 
           {/* Quick Booking Card */}
           <div className="glass-card rounded-lg p-5 space-y-4">
             <div className="text-xs font-semibold opacity-75">
-              Route locations
+              {t('Route locations', 'सफर की जगह')}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <LocationInput
-                label="Pickup"
+                label={t('Pickup', 'कहाँ से चलना है (Pickup)')}
                 value={pickup}
                 presets={locations}
                 accent="cyan"
@@ -134,7 +139,7 @@ export const HomePage: React.FC = () => {
                 }}
               />
               <LocationInput
-                label="Drop-off"
+                label={t('Drop-off', 'कहाँ जाना है (Drop)')}
                 value={drop}
                 presets={locations}
                 accent="amber"
@@ -149,7 +154,7 @@ export const HomePage: React.FC = () => {
 
             <div className="space-y-2">
               <div className="text-xs font-semibold opacity-75">
-                Vehicle tier
+                {t('Vehicle tier', 'गाड़ी चुनें')}
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {vehicles.map((v) => (
@@ -187,10 +192,10 @@ export const HomePage: React.FC = () => {
                 onClick={handleBookClick}
                 className="rx-btn-primary rounded-md px-6 py-3 text-sm inline-flex items-center gap-2 transition-colors"
               >
-                {user ? 'Book This Ride' : 'Sign In & Book Ride'}
+                {user ? t('Book This Ride', 'यह सवारी बुक करें') : t('Sign In & Book Ride', 'लॉगिन करें और बुक करें')}
                 <ArrowRight className="h-4 w-4" />
               </button>
-              {analyzing && <span className="text-xs opacity-70 font-mono">Recalculating routes...</span>}
+              {analyzing && <span className="text-xs opacity-70 font-mono">{t('Recalculating routes...', 'रास्ते जांचे जा रहे हैं...')}</span>}
             </div>
           </div>
         </div>
@@ -211,11 +216,11 @@ export const HomePage: React.FC = () => {
             <div className="glass-card rounded-lg p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold">
-                  Route options ({preview.route_analysis.routes.length})
+                  {t('Route options', 'रास्ते के विकल्प')} ({preview.route_analysis.routes.length})
                 </span>
                 {selectedRoute && (
                   <span className="font-mono text-xs sm:text-sm font-bold">
-                    {selectedRoute.estimated_duration_min} min · {selectedRoute.distance_km} km ·{' '}
+                    {selectedRoute.estimated_duration_min} {t('min', 'मिनट')} · {selectedRoute.distance_km} km ·{' '}
                     <span className="rx-accent-text">{formatINR(selectedRoute.estimated_fare)}</span>
                   </span>
                 )}
@@ -249,17 +254,17 @@ export const HomePage: React.FC = () => {
                       </div>
                       <div className="mt-1.5 flex items-center justify-between text-[11px] opacity-80">
                         <span>
-                          <strong>{rt.estimated_duration_min} min</strong> · {rt.distance_km} km · {rt.traffic_level}
+                          <strong>{rt.estimated_duration_min} {t('min', 'मिनट')}</strong> · {rt.distance_km} km · {rt.traffic_level}
                         </span>
                         <div className="flex gap-1">
                           {rt.is_ai_recommended && (
                             <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                              Fastest
+                              {t('Fastest', 'सबसे तेज़')}
                             </span>
                           )}
                           {rt.is_shortest_distance && (
                             <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                              Shortest
+                              {t('Shortest', 'सबसे छोटा')}
                             </span>
                           )}
                         </div>
@@ -276,7 +281,7 @@ export const HomePage: React.FC = () => {
                     onClick={() => setShowFareSplit((s) => !s)}
                     className="text-xs font-semibold rx-accent-text hover:underline"
                   >
-                    {showFareSplit ? 'Hide fare breakdown' : 'See exact fare breakdown'}
+                    {showFareSplit ? t('Hide fare breakdown', 'किराए का विवरण छुपाएँ') : t('See exact fare breakdown', 'किराए का पूरा हिसाब देखें')}
                   </button>
                   {showFareSplit && (
                     <div
@@ -284,15 +289,15 @@ export const HomePage: React.FC = () => {
                       style={{ borderColor: 'var(--rx-border-subtle)' }}
                     >
                       <span>
-                        Base {formatINR(selectedRoute.fare_breakdown.base_fare)} + Distance{' '}
-                        {formatINR(selectedRoute.fare_breakdown.distance_cost)} + Time{' '}
+                        {t('Base', 'शुरुआती')} {formatINR(selectedRoute.fare_breakdown.base_fare)} + {t('Distance', 'दूरी')}{' '}
+                        {formatINR(selectedRoute.fare_breakdown.distance_cost)} + {t('Time', 'समय')}{' '}
                         {formatINR(selectedRoute.fare_breakdown.time_cost)}
                         {selectedRoute.fare_breakdown.congestion_surcharge > 0
-                          ? ` + Traffic ${formatINR(selectedRoute.fare_breakdown.congestion_surcharge)}`
+                          ? ` + ${t('Traffic', 'ट्रैफिक')} ${formatINR(selectedRoute.fare_breakdown.congestion_surcharge)}`
                           : ''}
                       </span>
                       <span className="font-mono font-bold rx-accent-text">
-                        Total {formatINR(selectedRoute.estimated_fare)}
+                        {t('Total', 'कुल')} {formatINR(selectedRoute.estimated_fare)}
                       </span>
                     </div>
                   )}
@@ -303,41 +308,56 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* 4-Point Architecture & Workflow Grid */}
+      {/* 4-Point Workflow Grid */}
       <section className="mx-auto max-w-7xl w-full px-4 sm:px-6 py-8">
         <div className="mb-5">
-          <h2 className="text-2xl font-bold">How the dispatch &amp; fare engine runs</h2>
+          <h2 className="text-2xl font-bold">{t('How every ride works for you', 'हर सफर कैसे काम करता है')}</h2>
           <p className="text-sm opacity-75 mt-1">
-            Each stage is enforced on the server before a trip starts or a charge settles.
+            {t(
+              'Clear routes, fixed prices before sitting, 4-number boarding PIN, and clean payment records.',
+              'साफ रास्ते, बैठने से पहले पक्का किराया, 4 अंकों का सुरक्षा पिन और सटीक रसीद।',
+            )}
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="glass-card rounded-lg p-5 space-y-2">
-            <h3 className="font-bold text-base">Four-corridor road scoring</h3>
+            <h3 className="font-bold text-base">{t('4 road choices per trip', 'हर यात्रा के 4 रास्ते')}</h3>
             <p className="text-xs opacity-75 leading-relaxed">
-              Evaluates four distinct road paths by highway ratio, segment speed limits, and delay risk instead of picking the shortest congested street.
+              {t(
+                'Compares 4 separate road paths by highway ratio, road speed, and delay risk instead of forcing you onto one jammed street.',
+                'एक ही जाम वाली सड़क पर जाने की बजाय 4 अलग-अलग रास्तों का समय और ट्रैफिक दिखाता है।',
+              )}
             </p>
           </div>
 
           <div className="glass-card rounded-lg p-5 space-y-2">
-            <h3 className="font-bold text-base">Server-computed fares</h3>
+            <h3 className="font-bold text-base">{t('Exact Rupee fares upfront', 'पहले से पक्का किराया')}</h3>
             <p className="text-xs opacity-75 leading-relaxed">
-              Base fare, kilometre rate, duration minutes, and congestion surcharge are calculated authoritatively on the backend prior to driver lock.
+              {t(
+                'Base fare, distance rate, trip minutes, and peak charges are calculated cleanly before you lock a ride — zero bargaining.',
+                'शुरुआती किराया, किलोमीटर रेट और समय शुल्क बैठने से पहले ही तय हो जाता है — कोई मोलभाव नहीं।',
+              )}
             </p>
           </div>
 
           <div className="glass-card rounded-lg p-5 space-y-2">
-            <h3 className="font-bold text-base">Hashed 4-digit PIN gate</h3>
+            <h3 className="font-bold text-base">{t('4-number secret PIN gate', '4 अंकों का सुरक्षा पिन')}</h3>
             <p className="text-xs opacity-75 leading-relaxed">
-              Your pickup PIN is hashed in PostgreSQL with a 15-minute expiry and 5-attempt cap; trips start only when your driver verifies it.
+              {t(
+                'Your trip cannot begin until you match the vehicle number plate and tell your driver the private 4-digit boarding PIN.',
+                'जब तक आप गाड़ी नंबर मिलाकर ड्राइवर को 4 अंकों का कोड नहीं बताते, सफर शुरू नहीं होता।',
+              )}
             </p>
           </div>
 
           <div className="glass-card rounded-lg p-5 space-y-2">
-            <h3 className="font-bold text-base">Separate payment ledger</h3>
+            <h3 className="font-bold text-base">{t('Cash, UPI & ₹0 start Wallet', 'कैश, UPI व ₹0 वॉलेट')}</h3>
             <p className="text-xs opacity-75 leading-relaxed">
-              Cash, UPI, and wallet entries sit apart from ride state so cancelled trips settle as waived or refunded cleanly without orphan charges.
+              {t(
+                'Pay directly in Cash, add exact Rupees via UPI, and track every trip or refund safely even after signing out.',
+                'चाहे नकद (Cash) दें या UPI से वॉलेट भरें — लॉगआउट करने पर भी आपका बैलेंस और रसीद सुरक्षित रहते हैं।',
+              )}
             </p>
           </div>
         </div>
@@ -347,13 +367,16 @@ export const HomePage: React.FC = () => {
       <section className="mx-auto max-w-7xl w-full px-4 sm:px-6 py-8">
         <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
           <div>
-            <h2 className="text-2xl font-bold">Vehicle categories and rates</h2>
+            <h2 className="text-2xl font-bold">{t('Vehicle categories and rates', 'सभी गाड़ियाँ और किराया दर')}</h2>
             <p className="text-sm opacity-70 mt-1">
-              Two-wheelers, three-wheelers, and 4 to 8 seater cars with transparent base and per-km pricing.
+              {t(
+                'Two-wheelers, three-wheelers, and 4 to 8 seater cars with transparent base and per-km pricing.',
+                'बाइक, ऑटो, ई-रिक्शा और 4 से 8 सीटर कारों का साफ शुरुआती और प्रति किलोमीटर किराया।',
+              )}
             </p>
           </div>
           <Link to="/fleet" className="text-sm font-semibold rx-accent-text hover:underline inline-flex items-center gap-1">
-            View full specifications <ArrowRight className="h-4 w-4" />
+            {t('View full specifications', 'पूरी जानकारी देखें')} <ArrowRight className="h-4 w-4" />
           </Link>
         </div>
 

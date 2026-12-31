@@ -20,38 +20,41 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { useLanguage } from '../context/LanguageContext';
+import { LanguageToggle } from './LanguageToggle';
 import { formatINR } from '../api';
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   if (!user) return <>{children}</>;
 
   const passengerLinks = [
-    { to: '/dashboard', label: 'Overview', icon: LayoutDashboard },
-    { to: '/book', label: 'Book Ride', icon: Compass },
-    { to: '/rides', label: 'Bookings & Tracking', icon: Navigation },
-    { to: '/history', label: 'Travel History', icon: History },
-    { to: '/analytics', label: 'Expense Analytics', icon: BarChart3 },
-    { to: '/wallet', label: 'Wallet & Hub', icon: Wallet },
-    { to: '/security', label: 'Security & 2FA', icon: KeyRound },
+    { to: '/dashboard', label: t('Overview', 'अवलोकन'), icon: LayoutDashboard },
+    { to: '/book', label: t('Book Ride', 'सवारी बुक करें'), icon: Compass },
+    { to: '/rides', label: t('Bookings & Tracking', 'बुकिंग व लाइव मैप'), icon: Navigation },
+    { to: '/history', label: t('Travel History', 'यात्रा इतिहास'), icon: History },
+    { to: '/analytics', label: t('Expense Analytics', 'खर्च विश्लेषण'), icon: BarChart3 },
+    { to: '/wallet', label: t('Wallet & Hub', 'वॉलेट व UPI'), icon: Wallet },
+    { to: '/security', label: t('Security & 2FA', 'सुरक्षा व 2FA'), icon: KeyRound },
   ];
 
   const driverLinks = [
-    { to: '/driver', label: 'Driver Console', icon: Car },
-    { to: '/dashboard', label: 'Passenger View', icon: LayoutDashboard },
-    { to: '/rides', label: 'Active Trips', icon: Activity },
-    { to: '/security', label: 'Security & 2FA', icon: KeyRound },
+    { to: '/driver', label: t('Driver Console', 'ड्राइवर पैनल'), icon: Car },
+    { to: '/dashboard', label: t('Passenger View', 'यात्री दृश्य'), icon: LayoutDashboard },
+    { to: '/rides', label: t('Active Trips', 'चल रही यात्राएँ'), icon: Activity },
+    { to: '/security', label: t('Security & 2FA', 'सुरक्षा व 2FA'), icon: KeyRound },
   ];
 
   const adminLinks = [
-    { to: '/admin', label: 'Admin Console', icon: ShieldCheck },
-    { to: '/book', label: 'Route Simulator', icon: Compass },
-    { to: '/rides', label: 'All Bookings', icon: Navigation },
-    { to: '/security', label: 'Security & 2FA', icon: KeyRound },
+    { to: '/admin', label: t('Admin Console', 'एडमिन पैनल'), icon: ShieldCheck },
+    { to: '/book', label: t('Route Simulator', 'रूट सिम्युलेटर'), icon: Compass },
+    { to: '/rides', label: t('All Bookings', 'सभी बुकिंग'), icon: Navigation },
+    { to: '/security', label: t('Security & 2FA', 'सुरक्षा व 2FA'), icon: KeyRound },
   ];
 
   const links =
@@ -118,35 +121,18 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             className="flex items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium opacity-75 hover:opacity-100"
           >
             <Home className="h-4 w-4 shrink-0" />
-            <span>Public Website</span>
+            <span>{t('Public Website', 'मुख्य वेबसाइट')}</span>
           </Link>
         </nav>
       </div>
 
       <div className="space-y-2.5 pt-4 border-t" style={{ borderColor: 'var(--rx-border-subtle)' }}>
         <button
-          type="button"
-          onClick={toggleTheme}
-          className="flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-xs font-medium transition-colors hover:opacity-90"
-          style={{ borderColor: 'var(--rx-border-subtle)' }}
-        >
-          {theme === 'dark' ? (
-            <>
-              <Sun className="h-3.5 w-3.5 rx-accent-text" /> Switch to Light Mode
-            </>
-          ) : (
-            <>
-              <Moon className="h-3.5 w-3.5 rx-accent-text" /> Switch to Dark Mode
-            </>
-          )}
-        </button>
-
-        <button
           onClick={handleLogout}
           className="flex w-full items-center justify-center gap-2 rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-400 transition-colors hover:bg-rose-500/20"
         >
           <LogOut className="h-4 w-4" />
-          Sign Out
+          {t('Sign Out', 'लॉग आउट')}
         </button>
       </div>
     </div>
@@ -174,17 +160,47 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between border-b rx-surface px-4 py-3">
-          <Link to="/" className="font-bold font-display text-lg">
-            Rider <span className="rx-accent-text">X</span>
-          </Link>
-          <button
-            onClick={() => setMobileOpen(true)}
-            className="rounded-md border p-2"
-            style={{ borderColor: 'var(--rx-border-subtle)' }}
-          >
-            <Menu className="h-5 w-5" />
-          </button>
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b rx-surface px-4 sm:px-6 py-2.5">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open menu"
+              className="lg:hidden rounded-md border p-2"
+              style={{ borderColor: 'var(--rx-border-subtle)' }}
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <Link to="/" className="lg:hidden font-bold font-display text-lg">
+              Rider <span className="rx-accent-text">X</span>
+            </Link>
+            <span className="hidden lg:inline text-xs font-medium opacity-70">
+              {t('Simple, transparent rides & wallet tracking', 'आसान सफर और पारदर्शी वॉलेट')}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <LanguageToggle compact />
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle light or dark theme"
+              className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors hover:opacity-90"
+              style={{ borderColor: 'var(--rx-border-subtle)' }}
+            >
+              {theme === 'dark' ? (
+                <>
+                  <Sun className="h-3.5 w-3.5 rx-accent-text" />
+                  <span className="hidden sm:inline">{t('Light Mode', 'लाइट मोड')}</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="h-3.5 w-3.5 rx-accent-text" />
+                  <span className="hidden sm:inline">{t('Dark Mode', 'डार्क मोड')}</span>
+                </>
+              )}
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">

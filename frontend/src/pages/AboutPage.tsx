@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { PublicNavbar } from '../components/PublicNavbar';
 import { PublicFooter } from '../components/PublicFooter';
+import { useLanguage } from '../context/LanguageContext';
 
 interface AboutCopy {
   tag: string;
@@ -347,7 +348,7 @@ const COPY_HI: AboutCopy = {
 };
 
 export const AboutPage: React.FC = () => {
-  const [lang, setLang] = useState<'en' | 'hi'>('en');
+  const { lang } = useLanguage();
   const copy = lang === 'hi' ? COPY_HI : COPY_EN;
 
   return (
@@ -355,34 +356,9 @@ export const AboutPage: React.FC = () => {
       <PublicNavbar />
 
       <main className="flex-1 mx-auto max-w-7xl w-full px-4 sm:px-6 py-12 space-y-12">
-        {/* Welcome / Plain Promise + Easy Language Switch */}
+        {/* Welcome / Plain Promise */}
         <section className="max-w-3xl space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm font-semibold rx-accent-text">{copy.tag}</p>
-            <div
-              className="inline-flex rounded-md border p-0.5 text-xs"
-              style={{ borderColor: 'var(--rx-border-subtle)' }}
-            >
-              <button
-                type="button"
-                onClick={() => setLang('en')}
-                className={`rounded px-3 py-1 font-semibold transition ${
-                  lang === 'en' ? 'bg-amber-400 text-slate-900' : 'opacity-80 hover:opacity-100'
-                }`}
-              >
-                Simple English
-              </button>
-              <button
-                type="button"
-                onClick={() => setLang('hi')}
-                className={`rounded px-3 py-1 font-semibold transition ${
-                  lang === 'hi' ? 'bg-amber-400 text-slate-900' : 'opacity-80 hover:opacity-100'
-                }`}
-              >
-                आसान हिंदी
-              </button>
-            </div>
-          </div>
+          <p className="text-sm font-semibold rx-accent-text">{copy.tag}</p>
 
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight leading-tight">
             {copy.headline}

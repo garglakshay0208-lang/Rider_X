@@ -5,9 +5,11 @@ import { api, formatINR } from '../api';
 import { PublicNavbar } from '../components/PublicNavbar';
 import { PublicFooter } from '../components/PublicFooter';
 import { VehicleVisual } from '../components/VehicleVisual';
+import { useLanguage } from '../context/LanguageContext';
 import { VehicleCategory } from '../types';
 
 export const FleetPage: React.FC = () => {
+  const { t } = useLanguage();
   const [vehicles, setVehicles] = useState<VehicleCategory[]>([]);
   const [filter, setFilter] = useState<'all' | 'two_wheeler' | 'three_wheeler' | 'car'>('all');
 
@@ -24,27 +26,30 @@ export const FleetPage: React.FC = () => {
       <main className="flex-1 mx-auto max-w-7xl w-full px-4 sm:px-6 py-12 space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl sm:text-4xl font-bold">Vehicle categories and tariffs</h1>
+            <h1 className="text-3xl sm:text-4xl font-bold">{t('Vehicle categories and tariffs', 'सभी गाड़ियाँ और किराया दर')}</h1>
             <p className="text-sm opacity-75 mt-1">
-              Bike, Rickshaw, E-Rickshaw, Auto, and 4, 5, 6, 7 & 8 Seater Cars with exact fare rates.
+              {t(
+                'Bike, Rickshaw, E-Rickshaw, Auto, and 4, 5, 6, 7 & 8 Seater Cars with exact fare rates.',
+                'बाइक, रिक्शा, ई-रिक्शा, ऑटो और 4 से 8 सीटर कारों का बिल्कुल साफ किराया।',
+              )}
             </p>
           </div>
 
           <div className="inline-flex flex-wrap gap-1 rounded-md border p-1" style={{ borderColor: 'var(--rx-border-subtle)' }}>
             {[
-              { id: 'all', label: 'All (9)' },
-              { id: 'two_wheeler', label: 'Bikes' },
-              { id: 'three_wheeler', label: 'Auto / Rickshaw / EV' },
-              { id: 'car', label: 'Cars (4–8 Seater)' },
-            ].map((t) => (
+              { id: 'all', label: t('All (9)', 'सभी (9)') },
+              { id: 'two_wheeler', label: t('Bikes', 'बाइक') },
+              { id: 'three_wheeler', label: t('Auto / Rickshaw / EV', 'ऑटो / रिक्शा / EV') },
+              { id: 'car', label: t('Cars (4–8 Seater)', 'कारें (4–8 सीट)') },
+            ].map((item) => (
               <button
-                key={t.id}
-                onClick={() => setFilter(t.id as any)}
+                key={item.id}
+                onClick={() => setFilter(item.id as any)}
                 className={`rounded px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  filter === t.id ? 'rx-accent-pill' : 'opacity-70 hover:opacity-100'
+                  filter === item.id ? 'rx-accent-pill' : 'opacity-70 hover:opacity-100'
                 }`}
               >
-                {t.label}
+                {item.label}
               </button>
             ))}
           </div>

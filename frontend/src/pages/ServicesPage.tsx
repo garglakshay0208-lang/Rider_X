@@ -3,32 +3,47 @@ import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { PublicNavbar } from '../components/PublicNavbar';
 import { PublicFooter } from '../components/PublicFooter';
+import { useLanguage } from '../context/LanguageContext';
 
 export const ServicesPage: React.FC = () => {
+  const { t } = useLanguage();
+
   const coreModules = [
     {
-      title: 'Four-corridor road scoring',
-      desc: 'Fetches road geometries via OSRM and evaluates predicted travel duration, traffic density, and signal wait times across four candidate corridors.',
+      title: t('Four-road travel options', 'हर सफर के लिए 4 रास्ते'),
+      desc: t(
+        'Shows road distance, predicted travel duration, and traffic level across four routes so you can skip slow crossings.',
+        'हर यात्रा के लिए 4 अलग सड़कों की दूरी, समय और भीड़भाड़ दिखाता है ताकि आप जाम से बच सकें।',
+      ),
       to: '/book',
-      cta: 'Preview routes',
+      cta: t('Preview routes', 'रास्ते देखें'),
     },
     {
-      title: 'Nine studio vehicle tiers',
-      desc: 'Two-wheelers, cycle rickshaws, e-rickshaws, autos, compact hatches, sedans, MPVs, SUVs, and 8-seater vans with exact base and per-km pricing.',
+      title: t('Nine clear vehicle tiers', '9 तरह की गाड़ियाँ'),
+      desc: t(
+        'Two-wheelers, cycle rickshaws, e-rickshaws, autos, hatchbacks, sedans, MPVs, SUVs, and 8-seater vans with exact base and per-km pricing.',
+        'बाइक, रिक्शा, ई-रिक्शा, ऑटो से लेकर 4–8 सीटर कार और वैन — सबका किराया पहले से साफ दिखता है।',
+      ),
       to: '/fleet',
-      cta: 'View rates',
+      cta: t('View rates', 'किराया दर देखें'),
     },
     {
-      title: 'PIN-gated boarding',
-      desc: 'Backend generates a hashed 4-digit boarding OTP per trip with attempt limits and expiry so rides start only when verified at pickup.',
+      title: t('PIN-gated safe boarding', '4-अंक कोड से सुरक्षित बोर्डिंग'),
+      desc: t(
+        'Generates a private 4-digit boarding PIN for each ride so your trip only starts after you confirm the right vehicle.',
+        'हर सफर के लिए 4 अंकों का गुप्त नंबर बनता है; सही गाड़ी मिलने पर ही यात्रा शुरू होती है।',
+      ),
       to: '/safety',
-      cta: 'Read safety spec',
+      cta: t('Read safety spec', 'सुरक्षा नियम पढ़ें'),
     },
     {
-      title: 'Wallet & separate ledger',
-      desc: 'Supports cash, UPI, and Rider X Wallet payments with idempotency keys and automatic wallet refunds when pre-paid trips cancel.',
+      title: t('Cash, UPI & persistent Wallet', 'कैश, UPI और सुरक्षित वॉलेट'),
+      desc: t(
+        'Pay directly in Cash, via UPI, or from your Rider X Wallet — starting cleanly at ₹0 with automatic refunds when eligible trips cancel.',
+        'नकद, UPI या वॉलेट से भुगतान करें — नया खाता ₹0 से शुरू होता है और योग्य रद्दीकरण पर रिफंड सीधे वॉलेट में लौटता है।',
+      ),
       to: '/wallet',
-      cta: 'Open wallet hub',
+      cta: t('Open wallet hub', 'वॉलेट खोलें'),
     },
   ];
 
@@ -39,10 +54,13 @@ export const ServicesPage: React.FC = () => {
       <main className="flex-1 mx-auto max-w-7xl w-full px-4 sm:px-6 py-12 space-y-10">
         <div className="max-w-2xl space-y-3">
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">
-            What Rider X does on every trip.
+            {t('What Rider X does on every trip.', 'Rider X हर सफर में आपकी क्या मदद करता है।')}
           </h1>
           <p className="text-sm sm:text-base opacity-80 leading-relaxed">
-            Built on a C++20 Crow backend, PostgreSQL 18 ACID ledger, and Python FastAPI route evaluation without hidden markups or fake GPS streams.
+            {t(
+              'Clear four-route comparison, upfront Rupee fares, verified captains, and persistent Wallet & Cash support.',
+              '4 रास्तों की तुलना, पहले से पक्का रुपये किराया, जाँचे हुए ड्राइवर और कैश व वॉलेट की आसान सुविधा।',
+            )}
           </p>
         </div>
 
